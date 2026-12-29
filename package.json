@@ -1,0 +1,19 @@
+{
+  "name": "sagittarius-pdf-parity",
+  "version": "3.3.0-r63-tech.8",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/index.mjs",
+    "check": "for f in src/*.mjs public/*.js; do node --check \"$f\" || exit 1; done",
+    "build": "npm run check"
+  },
+  "dependencies": {
+    "pg": "8.16.3",
+    "ws": "8.21.3"
+  },
+  "packageManager": "npm@10.9.2"
+}
