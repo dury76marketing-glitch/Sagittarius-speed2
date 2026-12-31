@@ -1,3 +1,4 @@
+import {numbers,toggles,retired,factory,validateCards} from './saints.mjs';
 import { createHash, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 
 const num = (name, fallback) => {
@@ -12,7 +13,7 @@ const pem = (v='') => String(v).replace(/\\n/g, '\n').trim();
 
 export const RELEASE = 'SAGITTARIUS-R63-GEMINI-ANOTHER-DIMENSION-LIVE-PARITY-2026-08-31';
 // Preserve the historical trading/research identity. Infrastructure only.
-export const TECHNICAL_RELEASE = 'R63-TECHNICAL-MODERNIZATION-20261229-R8';
+export const TECHNICAL_RELEASE = 'R63-TECHNICAL-MODERNIZATION-20261231-R10-SAINTS';
 
 export const env = Object.freeze({
   port: num('PORT', 3000),
@@ -29,7 +30,7 @@ export const env = Object.freeze({
   ownerId: process.env.SYSTEM_OWNER_ID || 'sagittarius-main',
 });
 
-export const CANONICAL_NUMERIC_SETTINGS = Object.freeze([
+export const CANONICAL_NUMERIC_SETTINGS = Object.freeze([...numbers,
   // Shared/system safety + simulation controls.
   'maxPositions',
   'maxEntriesPerTrade',
@@ -109,7 +110,7 @@ export const CANONICAL_NUMERIC_SETTINGS = Object.freeze([
   'resetTimestampMs',
 ]);
 
-export const CANONICAL_BOOLEAN_SETTINGS = Object.freeze([
+export const CANONICAL_BOOLEAN_SETTINGS = Object.freeze([...toggles,
   'engineActive',
   'pegasusEnabled',
   'dragonEnabled',
@@ -128,7 +129,7 @@ export const CANONICAL_BOOLEAN_SETTINGS = Object.freeze([
 ]);
 
 export const EDITABLE_NUMERIC_SETTINGS = Object.freeze(CANONICAL_NUMERIC_SETTINGS.filter((k) => !['resetTimestampMs','simFillProbability'].includes(k)));
-export const EDITABLE_BOOLEAN_SETTINGS = Object.freeze(CANONICAL_BOOLEAN_SETTINGS.filter((k) => k !== 'engineActive'));
+export const EDITABLE_BOOLEAN_SETTINGS = Object.freeze(CANONICAL_BOOLEAN_SETTINGS.filter((k) => k !== 'engineActive' && !retired.includes(k) && k!=='galacticExplosionEnabled'));
 
 // R10 has one authoritative home for every setting. Legacy shared stake keys are
 // accepted only while loading an older persisted record so they can be migrated
@@ -227,6 +228,7 @@ export function originalSettings() {
     lightningPlasmaMaxStrikes: 3,
 
     resetTimestampMs: null,
+    ...factory(),
   };
 }
 
@@ -323,6 +325,7 @@ export function freshInstallSettings() {
     lightningPlasmaMaxStrikes:1,
 
     resetTimestampMs:null,
+    ...factory(),
   };
 }
 
@@ -407,7 +410,7 @@ export function sanitizeRuntimeSettings(value = {}, defaults = originalSettings(
   const hasPersistedRecord=Object.keys(raw).length>0;
   const migrationFailSafeOff=new Set(['dragonEnabled','phoenixEnabled','crashRecoveryHunterEnabled','scarletNeedleEnabled','geminiEnabled','justiceArrowEnabled','athenaExclamationEnabled','lightningPlasmaEnabled']);
 
-  const out = { ...defaults };
+  const out = { ...factory(), ...defaults };
   for (const key of CANONICAL_NUMERIC_SETTINGS) {
     if (!Object.hasOwn(src, key)) continue;
     if (key === 'resetTimestampMs' && src[key] == null) { out[key] = null; continue; }
@@ -450,6 +453,9 @@ export function sanitizeRuntimeSettings(value = {}, defaults = originalSettings(
   // SIM still requires fresh executable depth and may fill partially, but never
   // rejects a proven executable IOC through an unrelated random coin flip.
   out.simFillProbability = 1;
+  for(const k of retired)out[k]=false;
+  out.galacticExplosionEnabled=true;
+  validateCards(out);
   out.liveArmed = false;
   return out;
 }

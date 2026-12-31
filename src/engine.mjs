@@ -1,3 +1,5 @@
+import {saints,keyFor,toggles,card} from './saints.mjs';
+import {SaintDesk} from './saintDesk.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import { env, freshInstallSettings, factoryOperatorSettingsPatch, normalizeStartupExecutionMode, deploymentConfigRecord, EDITABLE_NUMERIC_SETTINGS, EDITABLE_BOOLEAN_SETTINGS, operatorCrashThreshold, sanitizeRuntimeSettings, TECHNICAL_RELEASE, RELEASE } from './config.mjs';
@@ -384,6 +386,7 @@ export class SagittariusEngine {
     });
     this.crystalWallContinuationInFlight = new Set();
     this.crystalWallWatches = new Map();
+    this.saintDesk=new SaintDesk(this,RECOVERY_WATCH_EXECUTION_GOVERNOR.maximumWatchesPerAttack);
     this.crystalWallContinuationStats = {version:CRYSTAL_WALL.version,policyRevision:CRYSTAL_WALL.policyRevision,eligible:0,authorized:0,attempted:0,opened:0,blocked:0,watching:0,duplicateSuppressed:0,expired:0,ownedSource:0,trackedSource:0,lastEvent:null};
     this.crystalWallContinuationQueue = new CoalescingWorkQueue({
       maxConcurrency:1,
@@ -494,338 +497,11 @@ export class SagittariusEngine {
     };
   }
 
-  queueScarletContinuation(entry) {
-    const id=String(entry?.id||'');
-    if(!id)return false;
-    if(!(this.scarletContinuationQueue instanceof CoalescingWorkQueue)){
-      this.scarletContinuationQueue=new CoalescingWorkQueue({maxConcurrency:1,onError:async(error,key)=>{await this.db.audit('error','scarlet_continuation_queue',{key,message:String(error?.message||error)}).catch(()=>{});}});
-    }
-    return this.scarletContinuationQueue.enqueue(`close:${id}`,()=>this.handleScarletContinuation(entry));
-  }
-
-  scarletContinuationRuntime() {
-    if(!(this.scarletContinuationInFlight instanceof Set))this.scarletContinuationInFlight=new Set();
-    if(!this.scarletContinuationStats||typeof this.scarletContinuationStats!=='object')this.scarletContinuationStats={version:SCARLET_NEEDLE.version,eligible:0,authorized:0,attempted:0,opened:0,blocked:0,duplicateSuppressed:0,maxRepeatBlocked:0,modeMismatchBlocked:0,lastEvent:null};
-    return this.scarletContinuationStats;
-  }
-
-  async handleScarletContinuation(parentEntry) {
-    const stats=this.scarletContinuationRuntime();
-    const s=this.settings||{};
-    const parentId=String(parentEntry?.id||''),ticker=String(parentEntry?.ticker||'');
-    const record=(status,data={})=>{stats.lastEvent={status,atMs:Date.now(),parentEntryId:parentId,ticker,...data};return stats.lastEvent;};
-    if(!parentId||!ticker||parentEntry?.status!=='closed'||Number(parentEntry?.remainingCount||0)>1e-9)return {status:'IGNORED',reason:'not_fully_closed'};
-    if(String(parentEntry.conceptName||'')!==String(SCARLET_NEEDLE.requiredParentConcept))return {status:'IGNORED',reason:'not_crystal_wall_parent'};
-    const parentCrystalWall=parentEntry?.entryConfig?.crystalWall;
-    if(String(parentCrystalWall?.version||'')!==String(SCARLET_NEEDLE.requiredParentVersion))return {status:'IGNORED',reason:'not_crystal_wall_v3_parent'};
-    if(String(parentEntry?.entryConfig?.infinityBreak?.version||'')!==String(INFINITY_BREAK.version))return {status:'IGNORED',reason:'parent_not_infinity_controlled'};
-    if(String(parentEntry.closeReason||'')!=='infinity_break'||parentEntry.profitGuardState?.profitFloorBreach===true||!(Number(parentEntry.pnlCents||0)>0))return {status:'IGNORED',reason:'not_profitable_crystal_wall_infinity_close'};
-    if(s.scarletNeedleEnabled!==true)return {status:'IGNORED',reason:'scarlet_disabled'};
-    if(String(parentEntry.systemName||'')!==String(s.systemName)||String(parentEntry.ownerId||'')!==String(s.ownerId)){
-      stats.blocked+=1;record('BLOCKED',{reason:'owner_or_system_mismatch'});return {status:'BLOCKED',reason:'owner_or_system_mismatch'};
-    }
-    if(String(parentEntry.mode||'')!==String(s.mode||'')){
-      stats.modeMismatchBlocked+=1;stats.blocked+=1;record('BLOCKED',{reason:'mode_changed_since_parent_close'});return {status:'BLOCKED',reason:'mode_changed_since_parent_close'};
-    }
-    const maxRepeats=Math.max(0,Math.min(SCARLET_NEEDLE.maximumConfigurableRepeats,Math.floor(Number(s.scarletNeedleMaxRepeats??SCARLET_NEEDLE.defaultMaxRepeats))));
-    if(maxRepeats<=0)return {status:'IGNORED',reason:'repeat_limit_zero'};
-    const repeatIndex=1,rootEntryId=parentId;
-    stats.eligible+=1;
-    const authorizationId=`SCARLET-CONTINUATION:${parentId}:${repeatIndex}`;
-    if(this.scarletContinuationInFlight.has(authorizationId)){
-      stats.duplicateSuppressed+=1;record('DUPLICATE_SUPPRESSED',{authorizationId,repeatIndex,maxRepeats,rootEntryId,scope:'local'});return {status:'DUPLICATE_SUPPRESSED',reason:'local_in_flight'};
-    }
-    this.scarletContinuationInFlight.add(authorizationId);
-    let unlock=null;
-    const baseEpisode=(decision={})=>({id:authorizationId,systemName:s.systemName,sourceRelease:RELEASE,cohortId:String(s.resetTimestampMs||''),ticker,eventTicker:String(parentEntry.eventTicker||ticker),side:'YES',sport:String(parentEntry.sport||'Unknown'),boltAtMs:Number(parentEntry.closedAtMs||Date.now()),boltSnapshot:{version:SCARLET_NEEDLE.version,authority:SCARLET_NEEDLE.strategicEntryAuthority,parentEntryId:parentId,rootEntryId,repeatIndex,maxRepeats},athenaDecision:decision,fireCommand:{},attackSelected:'Scarlet Needle',entryId:null,entryAtMs:null,outcome:{},trackingComplete:false,updatedAtMs:Date.now()});
-    const terminal=async(reason,data={})=>{
-      stats.blocked+=1;record('BLOCKED',{reason,authorizationId,repeatIndex,maxRepeats,rootEntryId,...data});
-      const decision={decision:'BLOCKED',reason,strategicAuthority:false,scarletNeedleContinuation:{version:SCARLET_NEEDLE.version,status:'BLOCKED',terminal:true,authorizationId,parentEntryId:parentId,rootEntryId,repeatIndex,maxRepeats,...data}};
-      await this.db.upsertOpportunityEpisode(baseEpisode(decision)).catch(()=>{});
-      await this.db.audit('info','scarlet_continuation_blocked',{authorizationId,parentEntryId:parentId,rootEntryId,ticker,repeatIndex,maxRepeats,reason,...data}).catch(()=>{});
-      return {status:'BLOCKED',reason,authorizationId,repeatIndex,maxRepeats};
-    };
-    try{
-      if(typeof this.db.acquireHunterTickerLock!=='function')return terminal('continuation_lock_unavailable');
-      unlock=await this.db.acquireHunterTickerLock(s.systemName,`scarlet-continuation:${parentId}`);
-      if(!unlock){stats.duplicateSuppressed+=1;record('DUPLICATE_SUPPRESSED',{authorizationId,repeatIndex,maxRepeats,rootEntryId,scope:'database_lock'});return {status:'DUPLICATE_SUPPRESSED',reason:'database_lock_busy'};}
-      const existing=typeof this.db.opportunityEpisode==='function'?await this.db.opportunityEpisode(authorizationId).catch(()=>null):null;
-      const existingStatus=String(existing?.athenaDecision?.scarletNeedleContinuation?.status||existing?.athenaDecision?.decision||'');
-      if(existing?.entryId||['OPENED','BLOCKED'].includes(existingStatus)){
-        stats.duplicateSuppressed+=1;record('DUPLICATE_SUPPRESSED',{authorizationId,repeatIndex,maxRepeats,rootEntryId,scope:'durable_episode',existingStatus,entryId:existing?.entryId||null});return {status:'DUPLICATE_SUPPRESSED',reason:'durable_authorization_already_consumed',entryId:existing?.entryId||null};
-      }
-      const authorizedAtMs=Date.now();
-      const lineage={version:SCARLET_NEEDLE.version,status:'AUTHORIZED',terminal:false,authorizationId,parentEntryId:parentId,rootEntryId,repeatIndex,maxRepeats,parentConcept:String(parentEntry.conceptName||''),parentCrystalWallVersion:String(parentCrystalWall.version||''),parentCrashEpisodeId:String(parentCrystalWall.crashEpisodeId||''),parentCloseReason:String(parentEntry.closeReason||''),parentRealizedPnlCents:Number(parentEntry.pnlCents||0),parentExitPriceCents:Number(parentEntry.exitPriceCents||0),parentClosedAtMs:Number(parentEntry.closedAtMs||0),authorizedAtMs,athenaApprovalRequired:false,athenaSoulVetoApplied:false,ordinaryGameClockBypassed:true,fullConfiguredSizeRequired:true,fullExecutionSafetyRequired:true,normalStrategicDiscoveryBypassed:true,profitTargetNetPerOriginalContractCents:Number(s.scarletNeedleInfinityNetPerOriginalContractCents??SCARLET_NEEDLE.defaultInfinityNetPerOriginalContractCents)};
-      await this.db.upsertOpportunityEpisode(baseEpisode({decision:'AUTHORIZED',reason:'crystal_wall_win_authorized_scarlet_continuation',strategicAuthority:false,scarletNeedleContinuation:lineage}));
-      stats.authorized+=1;record('AUTHORIZED',{authorizationId,repeatIndex,maxRepeats,rootEntryId});
-      const refreshed=await this.freshExecutionSnapshot(ticker);
-      if(!refreshed?.marketFresh||!refreshed?.bookFresh||!refreshed?.quote)return terminal('fresh_executable_market_unavailable');
-      const q={...refreshed.quote,ticker,eventTicker:String(refreshed.quote.eventTicker||refreshed.quote.ticker||ticker)};
-      const expectedEvent=String(parentEntry.eventTicker||ticker),status=String(q.status||'').toLowerCase();
-      if(String(q.eventTicker||ticker)!==expectedEvent)return terminal('event_identity_mismatch',{expectedEventTicker:expectedEvent,freshEventTicker:q.eventTicker||null});
-      if(status!=='active'||Boolean(q.result))return terminal('market_not_active',{status:status||null,result:q.result||null});
-      const parentExit=Number(parentEntry.exitPriceCents||0);
-      const handoffAsk=Number(q.yesAsk||0),handoffBid=Number(q.yesBid||0);
-      if(!(handoffAsk>0)||!(handoffBid>0)||handoffBid>handoffAsk)return terminal('invalid_fresh_handoff_quote',{parentExitPriceCents:parentExit,askCents:handoffAsk,bidCents:handoffBid});
-      stats.attempted+=1;record('ATTEMPTED',{authorizationId,repeatIndex,maxRepeats,rootEntryId,bidCents:Number(q.yesBid||0),askCents:Number(q.yesAsk||0)});
-      const opened=await this.strategy.executeScarletContinuation(q,parentEntry,{authorizationId,rootEntryId,repeatIndex,maxRepeats,authorizedAtMs});
-      if(!opened)return terminal(this.strategy?.lastAthenaFireAbort||'hard_safety_or_execution_blocked');
-      stats.opened+=1;record('OPENED',{authorizationId,repeatIndex,maxRepeats,rootEntryId,entryId:opened.id,entryPriceCents:Number(opened.entryPriceCents||0)});
-      const openedDecision={decision:'OPENED',reason:'scarlet_continuation_opened',strategicAuthority:false,scarletNeedleContinuation:{...lineage,status:'OPENED',terminal:true,entryId:opened.id,entryAtMs:Number(opened.openedAtMs||Date.now()),entryPriceCents:Number(opened.entryPriceCents||0)}};
-      const current=typeof this.db.opportunityEpisode==='function'?await this.db.opportunityEpisode(authorizationId).catch(()=>null):null;
-      await this.db.upsertOpportunityEpisode({...baseEpisode(openedDecision),...(current||{}),athenaDecision:openedDecision,fireCommand:structuredClone(opened.entryConfig?.athenaFire||current?.fireCommand||{}),entryId:opened.id,entryAtMs:Number(opened.openedAtMs||Date.now()),attackSelected:'Scarlet Needle',updatedAtMs:Date.now()}).catch(()=>{});
-      await this.db.audit('info','scarlet_continuation_opened',{authorizationId,parentEntryId:parentId,rootEntryId,ticker,repeatIndex,maxRepeats,entryId:opened.id,entryPriceCents:Number(opened.entryPriceCents||0),closeToEntryLatencyMs:Math.max(0,Number(opened.openedAtMs||Date.now())-Number(parentEntry.closedAtMs||authorizedAtMs))}).catch(()=>{});
-      return {status:'OPENED',authorizationId,repeatIndex,maxRepeats,entry:opened};
-    }catch(error){
-      await this.db.audit('error','scarlet_continuation_failed',{authorizationId,parentEntryId:parentId,rootEntryId,ticker,repeatIndex,maxRepeats,message:String(error?.message||error)}).catch(()=>{});
-      return terminal('continuation_exception',{message:String(error?.message||error)});
-    }finally{
-      if(unlock)await unlock().catch(()=>{});
-      this.scarletContinuationInFlight.delete(authorizationId);
-    }
-  }
-
   async freshExecutionSnapshot(ticker) {
     if(typeof this.market?.verifyTickerSnapshot==='function')return this.market.verifyTickerSnapshot(ticker).catch(()=>null);
     if(typeof this.market?.refreshTickerVerified==='function')return this.market.refreshTickerVerified(ticker).catch(()=>null);
     const quote=typeof this.market?.refreshTicker==='function'?await this.market.refreshTicker(ticker).catch(()=>null):null;
     return quote?{quote,marketFresh:true,bookFresh:Boolean(this.market?.getBook?.(ticker))}:null;
-  }
-
-  recoveryWatchShouldQueue(prior,signal,now,{isNew=false}={}) {
-    if(isNew||signal?.terminal)return true;
-    if(!signal?.qualified)return false;
-    const at=Math.max(1,Number(now)||Date.now()),last=Math.max(0,Number(prior?.lastAttemptQueuedAtMs||0));
-    if(at<Number(prior?.retryNotBeforeMs||0))return false;
-    const wasReady=String(prior?.status||'')==='READY';
-    const bid=Number(signal?.bidCents??signal?.lastBidCents??-1),ask=Number(signal?.askCents??-1);
-    const priceChanged=Number(prior?.lastAttemptBidCents??-1)!==bid||Number(prior?.lastAttemptAskCents??-1)!==ask;
-    if(!wasReady)return true;
-    if(priceChanged&&at-last>=RECOVERY_WATCH_EXECUTION_GOVERNOR.minimumPriceChangeRetryMs)return true;
-    return at-last>=RECOVERY_WATCH_EXECUTION_GOVERNOR.unchangedReadyRetryMs;
-  }
-
-  stampRecoveryWatchAttempt(map,authorizationId,signal,now=Date.now()) {
-    const id=String(authorizationId||''),prior=map?.get?.(id);if(!prior)return null;
-    const next={...prior,lastAttemptQueuedAtMs:Number(now)||Date.now(),lastAttemptBidCents:Number(signal?.bidCents ?? signal?.lastBidCents ?? prior.lastBidCents ?? 0),lastAttemptAskCents:Number(signal?.askCents ?? prior.lastAttemptAskCents ?? 0)};
-    map.set(id,next);return next;
-  }
-
-  setRecoveryWatchBackoff(map,authorizationId,reason,delayMs) {
-    const id=String(authorizationId||''),prior=map?.get?.(id);if(!prior)return null;
-    const delay=Math.max(0,Math.floor(Number(delayMs)||0));
-    const next={...prior,retryReason:String(reason||'execution_blocked'),retryNotBeforeMs:Date.now()+delay};
-    map.set(id,next);return next;
-  }
-
-  // Crystal Wall V3 is never armed by a close callback. Crash intelligence
-  // on the quote stream is the sole trigger. Keep this compatibility method as
-  // an inert surface so an old callback cannot recreate the V2 post-stop path.
-  queueCrystalWallContinuation(_entry) { return false; }
-
-  crystalWallContinuationRuntime() {
-    if(!(this.crystalWallContinuationInFlight instanceof Set))this.crystalWallContinuationInFlight=new Set();
-    if(!(this.crystalWallWatches instanceof Map))this.crystalWallWatches=new Map();
-    if(!this.crystalWallContinuationStats||typeof this.crystalWallContinuationStats!=='object')this.crystalWallContinuationStats={version:CRYSTAL_WALL.version,policyRevision:CRYSTAL_WALL.policyRevision,eligible:0,authorized:0,attempted:0,opened:0,blocked:0,watching:0,duplicateSuppressed:0,expired:0,ownedSource:0,trackedSource:0,lastEvent:null};
-    return this.crystalWallContinuationStats;
-  }
-
-  dropCrystalWallWatch(authorizationId) {
-    if(!(this.crystalWallWatches instanceof Map))return null;
-    const id=String(authorizationId||''),prior=this.crystalWallWatches.get(id)||null;
-    if(!prior)return null;
-    this.crystalWallWatches.delete(id);
-    const ticker=String(prior?.ticker||'');
-    if(ticker&&this.recoveryPriorityTickers instanceof Set){
-      const cwStill=[...this.crystalWallWatches.values()].some((w)=>String(w?.ticker||'')===ticker&&!w?.terminal&&String(w?.status||'')!=='EXPIRED');
-      const jaStill=[...(this.justiceArrowWatches||new Map()).values()].some((w)=>String(w?.ticker||'')===ticker&&!w?.terminal&&String(w?.status||'')!=='EXPIRED');
-      if(!cwStill&&!jaStill)this.recoveryPriorityTickers.delete(ticker);
-    }
-    return prior;
-  }
-
-  observeCrystalWallQuote(q, crashState) {
-    const s=this.settings||{};
-    if(s.recoveryHunterEnabled!==true||!q?.ticker)return false;
-    const ticker=String(q.ticker),now=Date.now();
-    const minCrash=operatorCrashThreshold(s.crystalWallMinCrashCents,CRYSTAL_WALL.defaultMinCrashCents);
-    let newAuthorizationId=null;
-    if(crashState?.episodeId){
-      const peak=Math.max(0,Number(crashState.preCrashPeakCents||0));
-      const trough=Math.max(0,Number(crashState.troughCents||0));
-      const crashDepth=Math.max(Number(crashState.crashDepthCents||0),peak>0&&trough>0?peak-trough:0);
-      if(crashDepth+1e-9>=minCrash){
-        const crashEpisodeId=String(crashState.episodeId),authorizationId=`CRYSTAL-WALL-V3:${crashEpisodeId}`;
-        newAuthorizationId=authorizationId;
-        let watch=this.crystalWallWatches.get(authorizationId);
-        if(!watch){
-          // A distinct new CI1 episode supersedes an unconsumed older watch on
-          // the same ticker. The old episode remains durable audit history but
-          // can no longer race the new trough for execution authority.
-          for(const [id,prior] of this.crystalWallWatches){
-            if(String(prior?.ticker||'')===ticker&&String(id)!==authorizationId)this.dropCrystalWallWatch(id);
-          }
-          watch={authorizationId,crashEpisodeId,ticker,eventTicker:String(q.eventTicker||q.ticker),sport:String(crashState.sport||'Unknown'),
-            crashStartedAtMs:Number(crashState.crashStartedAtMs||crashState.startedAtMs||now),authorizedAtMs:now,preCrashPeakCents:peak,
-            troughCents:trough||Number(q.yesBid||0),troughAtMs:Number(crashState.troughAtMs||now),crashDepthCents:crashDepth,
-            upwardTicks:0,lastBidCents:Number(q.yesBid||0),lastAttemptQueuedAtMs:0,status:'CRASH_ARMED'};
-          this.crystalWallWatches.set(authorizationId,watch);
-          const stats=this.crystalWallContinuationRuntime();stats.eligible+=1;stats.lastEvent={status:'CRASH_ARMED',atMs:now,authorizationId,crashEpisodeId,ticker,crashDepthCents:crashDepth};
-          if(this.recoveryPriorityTickers instanceof Set)this.recoveryPriorityTickers.add(ticker);
-        }
-      }
-    }
-
-    // Continue advancing an already-armed watch even after CI1 resets its own
-    // research episode to NORMAL. This prevents a temporary liquidity/spread
-    // block at the first +5c rebound from permanently choking Crystal Wall.
-    const watches=[...this.crystalWallWatches.values()].filter((w)=>String(w?.ticker||'')===ticker);
-    for(const prior of watches){
-      const signal=crystalWallSignalState(prior,q,s,now);
-      const watch={...prior,...signal,authorizationId:String(prior.authorizationId),crashEpisodeId:String(prior.crashEpisodeId),ticker,eventTicker:String(q.eventTicker||prior.eventTicker||ticker),preCrashPeakCents:Math.max(Number(prior.preCrashPeakCents||0),Number(crashState?.preCrashPeakCents||0)),updatedAtMs:now,status:signal.terminal?'EXPIRED':signal.qualified?'READY':signal.reason==='tracking_new_low'?'TRACKING_TROUGH':'REBOUND_CONFIRMING'};
-      if(!signal.qualified&&!signal.terminal){watch.retryNotBeforeMs=0;watch.retryReason=null;}
-      this.crystalWallWatches.set(String(watch.authorizationId),watch);
-      // RWG1: queue authorization/terminal transitions immediately. READY work
-      // is price/state-aware: a changed executable quote may retry at 1 Hz, an
-      // unchanged READY book only every 5 s, and explicit execution blockers
-      // install their own backoff. This removes the former 4/s REST retry loop.
-      const isNew=String(watch.authorizationId)===String(newAuthorizationId)&&Number(prior.lastAttemptQueuedAtMs||0)===0;
-      if(this.recoveryWatchShouldQueue(prior,signal,now,{isNew})){
-        this.stampRecoveryWatchAttempt(this.crystalWallWatches,String(watch.authorizationId),signal,now);
-        this.queueCrystalWallWatch(String(watch.authorizationId));
-      }
-    }
-    while(this.crystalWallWatches.size>RECOVERY_WATCH_EXECUTION_GOVERNOR.maximumWatchesPerAttack){const oldest=this.crystalWallWatches.keys().next().value;this.dropCrystalWallWatch(oldest);}
-    return watches.length>0;
-  }
-
-  queueCrystalWallWatch(authorizationOrTicker) {
-    const key=String(authorizationOrTicker||'');
-    if(!key||!(this.crystalWallWatches instanceof Map))return false;
-    const watches=this.crystalWallWatches.has(key)?[this.crystalWallWatches.get(key)]:[...this.crystalWallWatches.values()].filter((w)=>String(w?.ticker||'')===key);
-    if(!watches.length)return false;
-    if(!(this.crystalWallContinuationQueue instanceof CoalescingWorkQueue))this.crystalWallContinuationQueue=new CoalescingWorkQueue({maxConcurrency:1,onError:async(error,k)=>{await this.db.audit('error','crystal_wall_v3_queue',{key:k,message:String(error?.message||error)}).catch(()=>{});}});
-    for(const watch of watches)this.crystalWallContinuationQueue.enqueue(`crash:${String(watch.authorizationId)}`,()=>this.attemptCrystalWallAttack(String(watch.authorizationId)));
-    return true;
-  }
-
-  async attemptCrystalWallAttack(authorizationId) {
-    const stats=this.crystalWallContinuationRuntime(),s=this.settings||{};
-    const watch=this.crystalWallWatches.get(String(authorizationId));
-    if(!watch)return {status:'IGNORED',reason:'watch_missing'};
-    const ticker=String(watch.ticker||''),crashEpisodeId=String(watch.crashEpisodeId||'');
-    const record=(status,data={})=>{stats.lastEvent={status,atMs:Date.now(),authorizationId:String(authorizationId),crashEpisodeId,ticker,...data};return stats.lastEvent;};
-    if(s.recoveryHunterEnabled!==true){this.dropCrystalWallWatch(String(authorizationId));return {status:'IGNORED',reason:'crystal_wall_disabled'};}
-    const windowMs=Math.max(1,Number(s.recoveryTrackingHours||24))*3600000;
-    if(Number(watch.crashStartedAtMs||0)>0&&Date.now()-Number(watch.crashStartedAtMs)>windowMs){
-      this.dropCrystalWallWatch(String(authorizationId));stats.expired+=1;record('EXPIRED',{reason:'tracking_window_elapsed'});return {status:'EXPIRED',reason:'tracking_window_elapsed'};
-    }
-    if(this.crystalWallContinuationInFlight.has(String(authorizationId))){stats.duplicateSuppressed+=1;return {status:'DUPLICATE_SUPPRESSED',reason:'local_in_flight'};}
-    this.crystalWallContinuationInFlight.add(String(authorizationId));
-    let unlock=null;
-    const baseEpisode=(decision={},fireCommand={})=>({id:String(authorizationId),systemName:s.systemName,sourceRelease:RELEASE,cohortId:String(s.resetTimestampMs||''),ticker,eventTicker:String(watch.eventTicker||ticker),side:'YES',sport:String(watch.sport||'Unknown'),boltAtMs:Number(watch.crashStartedAtMs||watch.authorizedAtMs||Date.now()),boltSnapshot:{version:CRYSTAL_WALL.version,policyRevision:CRYSTAL_WALL.policyRevision,authority:CRYSTAL_WALL.strategicEntryAuthority,crashEpisodeId,preCrashPeakCents:Number(watch.preCrashPeakCents||0),crashDepthCents:Number(watch.crashDepthCents||0)},athenaDecision:decision,fireCommand,attackSelected:'Recovery Hunter',entryId:null,entryAtMs:null,outcome:{},trackingComplete:false,updatedAtMs:Date.now()});
-    try{
-      if(typeof this.db.acquireHunterTickerLock==='function'){
-        unlock=await this.db.acquireHunterTickerLock(s.systemName,`crystal-wall-v3:${String(authorizationId)}`);
-        if(!unlock){stats.duplicateSuppressed+=1;return {status:'DUPLICATE_SUPPRESSED',reason:'database_lock_busy'};}
-      }
-      const existing=typeof this.db.opportunityEpisode==='function'?await this.db.opportunityEpisode(String(authorizationId)).catch(()=>null):null;
-      const existingState=String(existing?.athenaDecision?.crystalWall?.status||existing?.athenaDecision?.decision||'');
-      if(existing?.entryId||['OPENED','EXPIRED','BLOCKED'].includes(existingState)){
-        this.dropCrystalWallWatch(String(authorizationId));stats.duplicateSuppressed+=1;record('DUPLICATE_SUPPRESSED',{existingState,entryId:existing?.entryId||null});return {status:'DUPLICATE_SUPPRESSED',reason:'durable_episode_consumed'};
-      }
-      if(!existing){
-        const lineage={version:CRYSTAL_WALL.version,policyRevision:CRYSTAL_WALL.policyRevision,status:'CRASH_ARMED',terminal:false,authorizationId:String(authorizationId),crashEpisodeId,ticker,eventTicker:String(watch.eventTicker||ticker),authorizedAtMs:Number(watch.authorizedAtMs||Date.now()),preCrashPeakCents:Number(watch.preCrashPeakCents||0),troughCents:Number(watch.troughCents||0),crashDepthCents:Number(watch.crashDepthCents||0),fixedStakeCents:Number(s.recoveryStakeCents),stakeMultiplier:1,stakeMultiplierAllowed:false,oneEntryPerCrashEpisode:true};
-        await this.db.upsertOpportunityEpisode(baseEpisode({decision:'AUTHORIZED',reason:'ci1_crash_authorized_crystal_wall_v3',strategicAuthority:true,crystalWall:lineage}));
-        stats.authorized+=1;record('AUTHORIZED',{crashDepthCents:Number(watch.crashDepthCents||0)});
-      }
-      if(watch.terminal||String(watch.status)==='EXPIRED'){
-        const decision={decision:'EXPIRED',reason:'market_final',strategicAuthority:true,crystalWall:{version:CRYSTAL_WALL.version,status:'EXPIRED',terminal:true,authorizationId:String(authorizationId),crashEpisodeId}};
-        await this.db.upsertOpportunityEpisode({...baseEpisode(decision),...(existing||{}),athenaDecision:decision,trackingComplete:true,updatedAtMs:Date.now()}).catch(()=>{});
-        this.dropCrystalWallWatch(String(authorizationId));stats.expired+=1;record('EXPIRED',{reason:'market_final'});return {status:'EXPIRED',reason:'market_final'};
-      }
-      const gate=this.entryExecutionGate();
-      if(!gate.allowed){this.setRecoveryWatchBackoff(this.crystalWallWatches,String(authorizationId),gate.reason,RECOVERY_WATCH_EXECUTION_GOVERNOR.genericExecutionBlockedRetryMs);stats.watching+=1;record('WATCHING',{reason:gate.reason});return {status:'WATCHING',reason:gate.reason};}
-      // RWG1: durable crash authorization is cheap; REST execution proof is
-      // reserved for an actually READY websocket-driven recovery watch.
-      if(String(watch.status||'')!=='READY'){stats.watching+=1;record('WATCHING',{reason:'rebound_not_ready',watchStatus:String(watch.status||'')});return {status:'WATCHING',reason:'rebound_not_ready'};}
-      // A same-attack position on this exact ticker cannot execute until the
-      // existing position closes. Detect that before REST verification so an
-      // impossible candidate cannot create quote-rate REST/WS recovery churn.
-      const openRows=typeof this.db?.openEntriesByTicker==='function'?await this.db.openEntriesByTicker(s.systemName,ticker).catch(()=>[]):[];
-      const coexisting=openRows.filter((e)=>PORTFOLIO_CONCEPTS.has(String(e.conceptName||''))&&openLike(e.status)&&String(e.ownerId||s.ownerId)===String(s.ownerId)&&String(e.mode||s.mode)===String(s.mode));
-      const sameConcept=coexisting.filter((e)=>String(e.conceptName||'')==='Recovery Hunter');
-      if(sameConcept.length){
-        this.setRecoveryWatchBackoff(this.crystalWallWatches,String(authorizationId),'ticker_exposure_active',RECOVERY_WATCH_EXECUTION_GOVERNOR.exposureBlockedRetryMs);
-        stats.watching+=1;record('WATCHING',{reason:'ticker_exposure_active',existingEntryIds:sameConcept.map((e)=>String(e.id))});return {status:'WATCHING',reason:'ticker_exposure_active'};
-      }
-      const parentLike=coexisting.filter((e)=>String(e.conceptName||'')!=='Recovery Hunter');
-      const sourceKind=parentLike.length?'OWNED_REAL_POSITION':'TRACKED_MARKET';
-      // Use the already sequence-aligned websocket quote for the strategic
-      // READY recheck. Strategy.prepareEntryExecution performs the one required
-      // fresh REST market+book proof at the actual execution boundary.
-      const cached=this.market?.getQuote?.(ticker)||null;
-      if(!cached||cached.bookInvalid===true){this.setRecoveryWatchBackoff(this.crystalWallWatches,String(authorizationId),'canonical_book_not_ready',RECOVERY_WATCH_EXECUTION_GOVERNOR.genericExecutionBlockedRetryMs);stats.watching+=1;record('WATCHING',{reason:'canonical_book_not_ready'});return {status:'WATCHING',reason:'canonical_book_not_ready'};}
-      const q={...cached,ticker,eventTicker:String(cached.eventTicker||cached.ticker||ticker)};
-      const status=String(q.status||'').toLowerCase();
-      if(String(q.eventTicker||ticker)!==String(watch.eventTicker||ticker)){stats.blocked+=1;record('BLOCKED',{reason:'event_identity_mismatch'});return {status:'BLOCKED',reason:'event_identity_mismatch'};}
-      if(status!=='active'||Boolean(q.result)){
-        const decision={decision:'EXPIRED',reason:'market_not_active',strategicAuthority:true,crystalWall:{version:CRYSTAL_WALL.version,status:'EXPIRED',terminal:true,authorizationId:String(authorizationId),crashEpisodeId}};
-        await this.db.upsertOpportunityEpisode({...baseEpisode(decision),...(existing||{}),athenaDecision:decision,trackingComplete:true,updatedAtMs:Date.now()}).catch(()=>{});
-        this.dropCrystalWallWatch(String(authorizationId));stats.expired+=1;record('EXPIRED',{reason:'market_not_active'});return {status:'EXPIRED',reason:'market_not_active'};
-      }
-      const signal=crystalWallSignalState(watch,q,s,Date.now());
-      const updated={...watch,...signal,updatedAtMs:Date.now(),status:signal.qualified?'READY':signal.reason==='tracking_new_low'?'TRACKING_TROUGH':'REBOUND_CONFIRMING'};
-      this.crystalWallWatches.set(String(authorizationId),updated);
-      if(!signal.qualified){stats.watching+=1;record('WATCHING',{reason:signal.reason,troughCents:signal.troughCents,reboundCents:signal.reboundCents,upwardTicks:signal.upwardTicks});return {status:'WATCHING',reason:signal.reason};}
-      const executionWatch={...updated,...signal,sourceKind,coexistingEntryIds:parentLike.map((e)=>String(e.id))};
-      stats.attempted+=1;if(sourceKind==='OWNED_REAL_POSITION')stats.ownedSource+=1;else stats.trackedSource+=1;record('ATTEMPTED',{sourceKind,bidCents:signal.bidCents,askCents:signal.askCents,troughCents:signal.troughCents,reboundCents:signal.reboundCents,upwardTicks:signal.upwardTicks});
-      const opened=await this.strategy.executeCrystalWallAttack(q,executionWatch);
-      if(!opened){this.setRecoveryWatchBackoff(this.crystalWallWatches,String(authorizationId),'hard_safety_liquidity_or_capacity_blocked',RECOVERY_WATCH_EXECUTION_GOVERNOR.genericExecutionBlockedRetryMs);stats.watching+=1;record('WATCHING',{reason:'hard_safety_liquidity_or_capacity_blocked',sourceKind});return {status:'WATCHING',reason:'hard_safety_liquidity_or_capacity_blocked'};}
-      this.dropCrystalWallWatch(String(authorizationId));
-      stats.opened+=1;record('OPENED',{sourceKind,entryId:opened.id,entryPriceCents:Number(opened.entryPriceCents||0),count:Number(opened.count||0)});
-      const lineage=structuredClone(opened.entryConfig?.crystalWall||executionWatch);
-      const openedDecision={decision:'OPENED',reason:'crystal_wall_v3_crash_rebound_opened',strategicAuthority:true,crystalWall:{...lineage,status:'OPENED',terminal:true,entryId:opened.id,entryAtMs:Number(opened.openedAtMs||Date.now()),entryPriceCents:Number(opened.entryPriceCents||0)}};
-      const current=typeof this.db.opportunityEpisode==='function'?await this.db.opportunityEpisode(String(authorizationId)).catch(()=>null):existing;
-      await this.db.upsertOpportunityEpisode({...baseEpisode(openedDecision,structuredClone(opened.entryConfig?.crystalWallFire||{})),...(current||{}),athenaDecision:openedDecision,fireCommand:structuredClone(opened.entryConfig?.crystalWallFire||{}),entryId:opened.id,entryAtMs:Number(opened.openedAtMs||Date.now()),attackSelected:'Recovery Hunter',updatedAtMs:Date.now()}).catch(()=>{});
-      await this.db.audit('info','crystal_wall_v3_opened',{authorizationId:String(authorizationId),crashEpisodeId,ticker,sourceKind,coexistingEntryIds:executionWatch.coexistingEntryIds,entryId:opened.id,entryPriceCents:Number(opened.entryPriceCents||0),count:Number(opened.count||0),troughCents:Number(signal.troughCents||0),reboundCents:Number(signal.reboundCents||0),fixedStakeCents:Number(s.recoveryStakeCents),stakeMultiplier:1}).catch(()=>{});
-      return {status:'OPENED',authorizationId:String(authorizationId),entry:opened};
-    }catch(error){
-      stats.blocked+=1;record('BLOCKED',{reason:'crystal_wall_v3_exception',message:String(error?.message||error)});await this.db.audit('error','crystal_wall_v3_failed',{authorizationId:String(authorizationId),crashEpisodeId,ticker,message:String(error?.message||error)}).catch(()=>{});return {status:'BLOCKED',reason:'crystal_wall_v3_exception'};
-    }finally{
-      if(unlock)await unlock().catch(()=>{});
-      this.crystalWallContinuationInFlight.delete(String(authorizationId));
-    }
-  }
-
-  async hydrateCrystalWallV3() {
-    this.crystalWallWatches=new Map();
-    if(this.settings?.recoveryHunterEnabled!==true||typeof this.db?.opportunityEpisodes!=='function')return;
-    const windowMs=Math.max(1,Number(this.settings.recoveryTrackingHours||24))*3600000;
-    const sinceMs=Date.now()-windowMs;
-    const episodes=await this.db.opportunityEpisodes(this.settings.systemName,{limit:1000,trackingComplete:false,sinceMs}).catch(()=>[]);
-    for(const ep of episodes||[]){
-      const cw=ep?.athenaDecision?.crystalWall;
-      if(String(cw?.version||'')!==CRYSTAL_WALL.version||String(cw?.policyRevision||CRYSTAL_WALL.policyRevision)!==CRYSTAL_WALL.policyRevision)continue;
-      const state=String(cw?.status||ep?.athenaDecision?.decision||'').toUpperCase();
-      if(ep?.entryId||cw?.terminal===true||['OPENED','EXPIRED','BLOCKED'].includes(state))continue;
-      const crashEpisodeId=String(cw?.crashEpisodeId||ep?.boltSnapshot?.crashEpisodeId||'');
-      const ticker=String(ep?.ticker||cw?.ticker||'');
-      if(!crashEpisodeId||!ticker)continue;
-      const authorizationId=String(cw?.authorizationId||ep.id||`CRYSTAL-WALL-V3:${crashEpisodeId}`);
-      const watch={
-        authorizationId,crashEpisodeId,ticker,eventTicker:String(ep?.eventTicker||cw?.eventTicker||ticker),sport:String(ep?.sport||'Unknown'),
-        crashStartedAtMs:Number(ep?.boltAtMs||cw?.crashStartedAtMs||0),authorizedAtMs:Number(cw?.authorizedAtMs||ep?.updatedAtMs||Date.now()),
-        preCrashPeakCents:Number(cw?.preCrashPeakCents||ep?.boltSnapshot?.preCrashPeakCents||0),troughCents:Number(cw?.troughCents||0),
-        troughAtMs:Number(cw?.troughAtMs||0),crashDepthCents:Number(cw?.crashDepthCents||ep?.boltSnapshot?.crashDepthCents||0),
-        reboundCents:Number(cw?.reboundCents||0),upwardTicks:Number(cw?.upwardTicks||0),lastBidCents:Number(cw?.lastBidCents||cw?.troughCents||0),
-        lastAttemptQueuedAtMs:0,status:'RESTART_REHYDRATED',sourceKind:String(cw?.sourceKind||'TRACKED_MARKET'),coexistingEntryIds:[...(cw?.coexistingEntryIds||[])].map(String),
-      };
-      this.crystalWallWatches.set(authorizationId,watch);
-      if(this.recoveryPriorityTickers instanceof Set)this.recoveryPriorityTickers.add(ticker);
-    }
-    const stats=this.crystalWallContinuationRuntime();
-    stats.lastEvent=this.crystalWallWatches.size?{status:'RESTART_REHYDRATED',atMs:Date.now(),activeWatches:this.crystalWallWatches.size}:stats.lastEvent;
   }
 
   rememberAnotherDimension(entry) {
@@ -1022,358 +698,6 @@ export class SagittariusEngine {
     }
   }
 
-  // Compatibility surface only: SJA2 is never authorized by a Gemini /
-  // Another Dimension close. Retaining this inert callback makes old event
-  // wiring harmless during rolling deployments.
-  queueJusticeArrowContinuation(_entry) { return false; }
-  async handleJusticeArrowContinuation() { return {status:'IGNORED',reason:'justice_arrow_v2_independent_crash_authority'}; }
-
-  justiceArrowRuntime() {
-    if(!(this.justiceArrowInFlight instanceof Set))this.justiceArrowInFlight=new Set();
-    if(!(this.justiceArrowWatches instanceof Map))this.justiceArrowWatches=new Map();
-    if(!this.justiceArrowStats||typeof this.justiceArrowStats!=='object')this.justiceArrowStats={version:SAGITTARIUS_JUSTICE_ARROW.version,policyRevision:SAGITTARIUS_JUSTICE_ARROW.policyRevision,eligible:0,authorized:0,attempted:0,opened:0,blocked:0,watching:0,duplicateSuppressed:0,expired:0,ownedSource:0,trackedSource:0,modeMismatchBlocked:0,lastEvent:null};
-    return this.justiceArrowStats;
-  }
-
-  dropJusticeArrowWatch(authorizationId) {
-    if(!(this.justiceArrowWatches instanceof Map))return null;
-    const id=String(authorizationId||''),prior=this.justiceArrowWatches.get(id)||null;
-    if(!prior)return null;
-    this.justiceArrowWatches.delete(id);
-    const ticker=String(prior?.ticker||'');
-    if(ticker&&this.recoveryPriorityTickers instanceof Set){
-      const cwStill=[...(this.crystalWallWatches||new Map()).values()].some((w)=>String(w?.ticker||'')===ticker&&!w?.terminal&&String(w?.status||'')!=='EXPIRED');
-      const jaStill=[...this.justiceArrowWatches.values()].some((w)=>String(w?.ticker||'')===ticker&&!w?.terminal&&String(w?.status||'')!=='EXPIRED');
-      if(!cwStill&&!jaStill)this.recoveryPriorityTickers.delete(ticker);
-    }
-    return prior;
-  }
-
-  observeJusticeArrowQuote(q, crashState) {
-    const s=this.settings||{};
-    if(s.justiceArrowEnabled!==true||!q?.ticker)return false;
-    const ticker=String(q.ticker),now=Date.now();
-    const minCrash=operatorCrashThreshold(s.justiceArrowMinCrashCents,SAGITTARIUS_JUSTICE_ARROW.defaultMinCrashCents);
-    let newAuthorizationId=null;
-    if(crashState?.episodeId){
-      const peak=Math.max(0,Number(crashState.preCrashPeakCents||0));
-      const trough=Math.max(0,Number(crashState.troughCents||0));
-      const crashDepth=Math.max(Number(crashState.crashDepthCents||0),peak>0&&trough>0?peak-trough:0);
-      if(crashDepth+1e-9>=minCrash){
-        const crashEpisodeId=String(crashState.episodeId),authorizationId=`JUSTICE-ARROW-V2:${crashEpisodeId}`;
-        newAuthorizationId=authorizationId;
-        let watch=this.justiceArrowWatches.get(authorizationId);
-        if(!watch){
-          for(const [id,prior] of this.justiceArrowWatches){
-            if(String(prior?.ticker||'')===ticker&&String(id)!==authorizationId)this.dropJusticeArrowWatch(id);
-          }
-          watch={authorizationId,crashEpisodeId,ticker,eventTicker:String(q.eventTicker||q.ticker),sport:String(crashState.sport||'Unknown'),
-            crashStartedAtMs:Number(crashState.crashStartedAtMs||crashState.startedAtMs||now),authorizedAtMs:now,preCrashPeakCents:peak,
-            troughCents:trough||Number(q.yesBid||0),troughAtMs:Number(crashState.troughAtMs||now),crashDepthCents:crashDepth,
-            upwardTicks:0,lastBidCents:Number(q.yesBid||0),lastAttemptQueuedAtMs:0,status:'CRASH_ARMED'};
-          this.justiceArrowWatches.set(authorizationId,watch);
-          const stats=this.justiceArrowRuntime();stats.eligible+=1;stats.lastEvent={status:'CRASH_ARMED',atMs:now,authorizationId,crashEpisodeId,ticker,crashDepthCents:crashDepth};
-          if(this.recoveryPriorityTickers instanceof Set)this.recoveryPriorityTickers.add(ticker);
-        }
-      }
-    }
-
-    // SJA2 has the same continuity contract as Crystal Wall: after a crash is
-    // armed, CI1 may reset its research state without erasing the live recovery
-    // watch. This is essential when liquidity/spread blocks the first rebound.
-    const watches=[...this.justiceArrowWatches.values()].filter((w)=>String(w?.ticker||'')===ticker);
-    for(const prior of watches){
-      const signal=justiceArrowSignalState(prior,q,s,now);
-      const watch={...prior,...signal,authorizationId:String(prior.authorizationId),crashEpisodeId:String(prior.crashEpisodeId),ticker,eventTicker:String(q.eventTicker||prior.eventTicker||ticker),preCrashPeakCents:Math.max(Number(prior.preCrashPeakCents||0),Number(crashState?.preCrashPeakCents||0)),updatedAtMs:now,status:signal.terminal?'EXPIRED':signal.qualified?'READY':signal.reason==='tracking_new_low'?'TRACKING_TROUGH':'REBOUND_CONFIRMING'};
-      if(!signal.qualified&&!signal.terminal){watch.retryNotBeforeMs=0;watch.retryReason=null;}
-      this.justiceArrowWatches.set(String(watch.authorizationId),watch);
-      const isNew=String(watch.authorizationId)===String(newAuthorizationId)&&Number(prior.lastAttemptQueuedAtMs||0)===0;
-      if(this.recoveryWatchShouldQueue(prior,signal,now,{isNew})){
-        this.stampRecoveryWatchAttempt(this.justiceArrowWatches,String(watch.authorizationId),signal,now);
-        this.queueJusticeArrowWatch(String(watch.authorizationId));
-      }
-    }
-    while(this.justiceArrowWatches.size>RECOVERY_WATCH_EXECUTION_GOVERNOR.maximumWatchesPerAttack){const oldest=this.justiceArrowWatches.keys().next().value;this.dropJusticeArrowWatch(oldest);}
-    return watches.length>0;
-  }
-
-  queueJusticeArrowWatch(authorizationOrTicker) {
-    const key=String(authorizationOrTicker||'');
-    if(!key||!(this.justiceArrowWatches instanceof Map))return false;
-    const watches=this.justiceArrowWatches.has(key)?[this.justiceArrowWatches.get(key)]:[...this.justiceArrowWatches.values()].filter((w)=>String(w?.ticker||'')===key);
-    if(!watches.length)return false;
-    if(!(this.justiceArrowQueue instanceof CoalescingWorkQueue))this.justiceArrowQueue=new CoalescingWorkQueue({maxConcurrency:1,onError:async(error,k)=>{await this.db.audit('error','justice_arrow_v2_queue',{key:k,message:String(error?.message||error)}).catch(()=>{});}});
-    for(const watch of watches)this.justiceArrowQueue.enqueue(`crash:${String(watch.authorizationId)}`,()=>this.attemptJusticeArrowAttack(String(watch.authorizationId)));
-    return true;
-  }
-
-  async attemptJusticeArrowAttack(authorizationId) {
-    const stats=this.justiceArrowRuntime(),s=this.settings||{};
-    const watch=this.justiceArrowWatches.get(String(authorizationId));
-    if(!watch)return {status:'IGNORED',reason:'watch_missing'};
-    const ticker=String(watch.ticker||''),crashEpisodeId=String(watch.crashEpisodeId||'');
-    const record=(status,data={})=>{stats.lastEvent={status,atMs:Date.now(),authorizationId:String(authorizationId),crashEpisodeId,ticker,...data};return stats.lastEvent;};
-    if(s.justiceArrowEnabled!==true){this.dropJusticeArrowWatch(String(authorizationId));return {status:'IGNORED',reason:'justice_arrow_disabled'};}
-    const windowMs=Math.max(1,Number(s.recoveryTrackingHours||24))*3600000;
-    if(Number(watch.crashStartedAtMs||0)>0&&Date.now()-Number(watch.crashStartedAtMs)>windowMs){
-      this.dropJusticeArrowWatch(String(authorizationId));stats.expired+=1;record('EXPIRED',{reason:'tracking_window_elapsed'});return {status:'EXPIRED',reason:'tracking_window_elapsed'};
-    }
-    if(this.justiceArrowInFlight.has(String(authorizationId))){stats.duplicateSuppressed+=1;return {status:'DUPLICATE_SUPPRESSED',reason:'local_in_flight'};}
-    this.justiceArrowInFlight.add(String(authorizationId));
-    let unlock=null;
-    const baseEpisode=(decision={},fireCommand={})=>({id:String(authorizationId),systemName:s.systemName,sourceRelease:RELEASE,cohortId:String(s.resetTimestampMs||''),ticker,eventTicker:String(watch.eventTicker||ticker),side:'YES',sport:String(watch.sport||'Unknown'),boltAtMs:Number(watch.crashStartedAtMs||watch.authorizedAtMs||Date.now()),boltSnapshot:{version:SAGITTARIUS_JUSTICE_ARROW.version,policyRevision:SAGITTARIUS_JUSTICE_ARROW.policyRevision,authority:SAGITTARIUS_JUSTICE_ARROW.strategicEntryAuthority,crashEpisodeId,preCrashPeakCents:Number(watch.preCrashPeakCents||0),crashDepthCents:Number(watch.crashDepthCents||0)},athenaDecision:decision,fireCommand,attackSelected:'Sagittarius Justice Arrow',entryId:null,entryAtMs:null,outcome:{},trackingComplete:false,updatedAtMs:Date.now()});
-    try{
-      if(typeof this.db.acquireHunterTickerLock==='function'){
-        unlock=await this.db.acquireHunterTickerLock(s.systemName,`justice-arrow-v2:${String(authorizationId)}`);
-        if(!unlock){stats.duplicateSuppressed+=1;return {status:'DUPLICATE_SUPPRESSED',reason:'database_lock_busy'};}
-      }
-      const existing=typeof this.db.opportunityEpisode==='function'?await this.db.opportunityEpisode(String(authorizationId)).catch(()=>null):null;
-      const existingState=String(existing?.athenaDecision?.justiceArrow?.status||existing?.athenaDecision?.decision||'');
-      if(existing?.entryId||['OPENED','EXPIRED','BLOCKED'].includes(existingState)){
-        this.dropJusticeArrowWatch(String(authorizationId));stats.duplicateSuppressed+=1;record('DUPLICATE_SUPPRESSED',{existingState,entryId:existing?.entryId||null});return {status:'DUPLICATE_SUPPRESSED',reason:'durable_episode_consumed'};
-      }
-      if(!existing){
-        const lineage={version:SAGITTARIUS_JUSTICE_ARROW.version,policyRevision:SAGITTARIUS_JUSTICE_ARROW.policyRevision,status:'CRASH_ARMED',terminal:false,authorizationId:String(authorizationId),crashEpisodeId,ticker,eventTicker:String(watch.eventTicker||ticker),authorizedAtMs:Number(watch.authorizedAtMs||Date.now()),preCrashPeakCents:Number(watch.preCrashPeakCents||0),troughCents:Number(watch.troughCents||0),crashDepthCents:Number(watch.crashDepthCents||0),fixedStakeCents:Number(s.justiceArrowStakeCents),stakeMultiplier:1,stakeMultiplierAllowed:false,oneEntryPerCrashEpisode:true,profitAuthority:ATHENA_EXIT_INTELLIGENCE.version};
-        await this.db.upsertOpportunityEpisode(baseEpisode({decision:'AUTHORIZED',reason:'ci1_crash_authorized_justice_arrow_v2',strategicAuthority:true,justiceArrow:lineage}));
-        stats.authorized+=1;record('AUTHORIZED',{crashDepthCents:Number(watch.crashDepthCents||0)});
-      }
-      if(watch.terminal||String(watch.status)==='EXPIRED'){
-        const decision={decision:'EXPIRED',reason:'market_final',strategicAuthority:true,justiceArrow:{version:SAGITTARIUS_JUSTICE_ARROW.version,status:'EXPIRED',terminal:true,authorizationId:String(authorizationId),crashEpisodeId}};
-        await this.db.upsertOpportunityEpisode({...baseEpisode(decision),...(existing||{}),athenaDecision:decision,trackingComplete:true,updatedAtMs:Date.now()}).catch(()=>{});
-        this.dropJusticeArrowWatch(String(authorizationId));stats.expired+=1;record('EXPIRED',{reason:'market_final'});return {status:'EXPIRED',reason:'market_final'};
-      }
-      const gate=this.entryExecutionGate();
-      if(!gate.allowed){this.setRecoveryWatchBackoff(this.justiceArrowWatches,String(authorizationId),gate.reason,RECOVERY_WATCH_EXECUTION_GOVERNOR.genericExecutionBlockedRetryMs);stats.watching+=1;record('WATCHING',{reason:gate.reason});return {status:'WATCHING',reason:gate.reason};}
-      // RWG1: durable crash authorization is cheap; REST execution proof is
-      // reserved for an actually READY websocket-driven recovery watch.
-      if(String(watch.status||'')!=='READY'){stats.watching+=1;record('WATCHING',{reason:'rebound_not_ready',watchStatus:String(watch.status||'')});return {status:'WATCHING',reason:'rebound_not_ready'};}
-      // A same-attack position on this exact ticker cannot execute until the
-      // existing position closes. Detect that before REST verification so an
-      // impossible candidate cannot create quote-rate REST/WS recovery churn.
-      const openRows=typeof this.db?.openEntriesByTicker==='function'?await this.db.openEntriesByTicker(s.systemName,ticker).catch(()=>[]):[];
-      const coexisting=openRows.filter((e)=>PORTFOLIO_CONCEPTS.has(String(e.conceptName||''))&&openLike(e.status)&&String(e.ownerId||s.ownerId)===String(s.ownerId)&&String(e.mode||s.mode)===String(s.mode));
-      const sameConcept=coexisting.filter((e)=>String(e.conceptName||'')==='Sagittarius Justice Arrow');
-      if(sameConcept.length){
-        this.setRecoveryWatchBackoff(this.justiceArrowWatches,String(authorizationId),'ticker_exposure_active',RECOVERY_WATCH_EXECUTION_GOVERNOR.exposureBlockedRetryMs);
-        stats.watching+=1;record('WATCHING',{reason:'ticker_exposure_active',existingEntryIds:sameConcept.map((e)=>String(e.id))});return {status:'WATCHING',reason:'ticker_exposure_active'};
-      }
-      const parentLike=coexisting.filter((e)=>String(e.conceptName||'')!=='Sagittarius Justice Arrow');
-      const sourceKind=parentLike.length?'OWNED_REAL_POSITION':'TRACKED_MARKET';
-      // Use the already sequence-aligned websocket quote for the strategic
-      // READY recheck. Strategy.prepareEntryExecution performs the one required
-      // fresh REST market+book proof at the actual execution boundary.
-      const cached=this.market?.getQuote?.(ticker)||null;
-      if(!cached||cached.bookInvalid===true){this.setRecoveryWatchBackoff(this.justiceArrowWatches,String(authorizationId),'canonical_book_not_ready',RECOVERY_WATCH_EXECUTION_GOVERNOR.genericExecutionBlockedRetryMs);stats.watching+=1;record('WATCHING',{reason:'canonical_book_not_ready'});return {status:'WATCHING',reason:'canonical_book_not_ready'};}
-      const q={...cached,ticker,eventTicker:String(cached.eventTicker||cached.ticker||ticker)};
-      const status=String(q.status||'').toLowerCase();
-      if(String(q.eventTicker||ticker)!==String(watch.eventTicker||ticker)){stats.blocked+=1;record('BLOCKED',{reason:'event_identity_mismatch'});return {status:'BLOCKED',reason:'event_identity_mismatch'};}
-      if(status!=='active'||Boolean(q.result)){
-        const decision={decision:'EXPIRED',reason:'market_not_active',strategicAuthority:true,justiceArrow:{version:SAGITTARIUS_JUSTICE_ARROW.version,status:'EXPIRED',terminal:true,authorizationId:String(authorizationId),crashEpisodeId}};
-        await this.db.upsertOpportunityEpisode({...baseEpisode(decision),...(existing||{}),athenaDecision:decision,trackingComplete:true,updatedAtMs:Date.now()}).catch(()=>{});
-        this.dropJusticeArrowWatch(String(authorizationId));stats.expired+=1;record('EXPIRED',{reason:'market_not_active'});return {status:'EXPIRED',reason:'market_not_active'};
-      }
-      const signal=justiceArrowSignalState(watch,q,s,Date.now());
-      const updated={...watch,...signal,updatedAtMs:Date.now(),status:signal.qualified?'READY':signal.reason==='tracking_new_low'?'TRACKING_TROUGH':'REBOUND_CONFIRMING'};
-      this.justiceArrowWatches.set(String(authorizationId),updated);
-      if(!signal.qualified){stats.watching+=1;record('WATCHING',{reason:signal.reason,troughCents:signal.troughCents,reboundCents:signal.reboundCents,upwardTicks:signal.upwardTicks});return {status:'WATCHING',reason:signal.reason};}
-      const executionWatch={...updated,...signal,sourceKind,coexistingEntryIds:parentLike.map((e)=>String(e.id))};
-      stats.attempted+=1;if(sourceKind==='OWNED_REAL_POSITION')stats.ownedSource+=1;else stats.trackedSource+=1;record('ATTEMPTED',{sourceKind,bidCents:signal.bidCents,askCents:signal.askCents,troughCents:signal.troughCents,reboundCents:signal.reboundCents,upwardTicks:signal.upwardTicks});
-      const opened=await this.strategy.executeJusticeArrowAttack(q,executionWatch);
-      if(!opened){this.setRecoveryWatchBackoff(this.justiceArrowWatches,String(authorizationId),'hard_safety_liquidity_or_capacity_blocked',RECOVERY_WATCH_EXECUTION_GOVERNOR.genericExecutionBlockedRetryMs);stats.watching+=1;record('WATCHING',{reason:'hard_safety_liquidity_or_capacity_blocked',sourceKind});return {status:'WATCHING',reason:'hard_safety_liquidity_or_capacity_blocked'};}
-      this.dropJusticeArrowWatch(String(authorizationId));
-      stats.opened+=1;record('OPENED',{sourceKind,entryId:opened.id,entryPriceCents:Number(opened.entryPriceCents||0),count:Number(opened.count||0)});
-      const lineage=structuredClone(opened.entryConfig?.justiceArrow||executionWatch);
-      const openedDecision={decision:'OPENED',reason:'justice_arrow_v2_crash_rebound_opened',strategicAuthority:true,justiceArrow:{...lineage,status:'OPENED',terminal:true,entryId:opened.id,entryAtMs:Number(opened.openedAtMs||Date.now()),entryPriceCents:Number(opened.entryPriceCents||0)}};
-      const current=typeof this.db.opportunityEpisode==='function'?await this.db.opportunityEpisode(String(authorizationId)).catch(()=>null):existing;
-      await this.db.upsertOpportunityEpisode({...baseEpisode(openedDecision,structuredClone(opened.entryConfig?.justiceArrowFire||{})),...(current||{}),athenaDecision:openedDecision,fireCommand:structuredClone(opened.entryConfig?.justiceArrowFire||{}),entryId:opened.id,entryAtMs:Number(opened.openedAtMs||Date.now()),attackSelected:'Sagittarius Justice Arrow',updatedAtMs:Date.now()}).catch(()=>{});
-      await this.db.audit('info','justice_arrow_v2_opened',{authorizationId:String(authorizationId),crashEpisodeId,ticker,sourceKind,coexistingEntryIds:executionWatch.coexistingEntryIds,entryId:opened.id,entryPriceCents:Number(opened.entryPriceCents||0),count:Number(opened.count||0),troughCents:Number(signal.troughCents||0),reboundCents:Number(signal.reboundCents||0),fixedStakeCents:Number(s.justiceArrowStakeCents),stakeMultiplier:1,profitAuthority:opened.entryConfig?.profitAuthority||null}).catch(()=>{});
-      return {status:'OPENED',authorizationId:String(authorizationId),entry:opened};
-    }catch(error){
-      stats.blocked+=1;record('BLOCKED',{reason:'justice_arrow_v2_exception',message:String(error?.message||error)});await this.db.audit('error','justice_arrow_v2_failed',{authorizationId:String(authorizationId),crashEpisodeId,ticker,message:String(error?.message||error)}).catch(()=>{});return {status:'BLOCKED',reason:'justice_arrow_v2_exception'};
-    }finally{
-      if(unlock)await unlock().catch(()=>{});
-      this.justiceArrowInFlight.delete(String(authorizationId));
-    }
-  }
-
-  async hydrateJusticeArrowV2() {
-    this.justiceArrowWatches=new Map();
-    if(this.settings?.justiceArrowEnabled!==true||typeof this.db?.opportunityEpisodes!=='function')return;
-    const windowMs=Math.max(1,Number(this.settings.recoveryTrackingHours||24))*3600000;
-    const sinceMs=Date.now()-windowMs;
-    const episodes=await this.db.opportunityEpisodes(this.settings.systemName,{limit:1000,trackingComplete:false,sinceMs}).catch(()=>[]);
-    for(const ep of episodes||[]){
-      const ja=ep?.athenaDecision?.justiceArrow;
-      if(String(ja?.version||'')!==SAGITTARIUS_JUSTICE_ARROW.version||String(ja?.policyRevision||SAGITTARIUS_JUSTICE_ARROW.policyRevision)!==SAGITTARIUS_JUSTICE_ARROW.policyRevision)continue;
-      const state=String(ja?.status||ep?.athenaDecision?.decision||'').toUpperCase();
-      if(ep?.entryId||ja?.terminal===true||['OPENED','EXPIRED','BLOCKED'].includes(state))continue;
-      const crashEpisodeId=String(ja?.crashEpisodeId||ep?.boltSnapshot?.crashEpisodeId||'');
-      const ticker=String(ep?.ticker||ja?.ticker||'');
-      if(!crashEpisodeId||!ticker)continue;
-      const authorizationId=String(ja?.authorizationId||ep.id||`JUSTICE-ARROW-V2:${crashEpisodeId}`);
-      const watch={
-        authorizationId,crashEpisodeId,ticker,eventTicker:String(ep?.eventTicker||ja?.eventTicker||ticker),sport:String(ep?.sport||'Unknown'),
-        crashStartedAtMs:Number(ep?.boltAtMs||ja?.crashStartedAtMs||0),authorizedAtMs:Number(ja?.authorizedAtMs||ep?.updatedAtMs||Date.now()),
-        preCrashPeakCents:Number(ja?.preCrashPeakCents||ep?.boltSnapshot?.preCrashPeakCents||0),troughCents:Number(ja?.troughCents||0),
-        troughAtMs:Number(ja?.troughAtMs||0),crashDepthCents:Number(ja?.crashDepthCents||ep?.boltSnapshot?.crashDepthCents||0),
-        reboundCents:Number(ja?.reboundCents||0),upwardTicks:Number(ja?.upwardTicks||0),lastBidCents:Number(ja?.lastBidCents||ja?.troughCents||0),
-        lastAttemptQueuedAtMs:0,status:'RESTART_REHYDRATED',sourceKind:String(ja?.sourceKind||'TRACKED_MARKET'),coexistingEntryIds:[...(ja?.coexistingEntryIds||[])].map(String),
-      };
-      this.justiceArrowWatches.set(authorizationId,watch);
-      if(this.recoveryPriorityTickers instanceof Set)this.recoveryPriorityTickers.add(ticker);
-    }
-    const stats=this.justiceArrowRuntime();
-    stats.lastEvent=this.justiceArrowWatches.size?{status:'RESTART_REHYDRATED',atMs:Date.now(),activeWatches:this.justiceArrowWatches.size}:stats.lastEvent;
-  }
-
-  queueLightningPlasmaContinuation(entry) {
-    const id=String(entry?.id||'');
-    if(!id)return false;
-    if(!(this.lightningPlasmaContinuationQueue instanceof CoalescingWorkQueue)){
-      this.lightningPlasmaContinuationQueue=new CoalescingWorkQueue({maxConcurrency:1,onError:async(error,key)=>{await this.db.audit('error','lightning_plasma_continuation_queue',{key,message:String(error?.message||error)}).catch(()=>{});}});
-    }
-    return this.lightningPlasmaContinuationQueue.enqueue(`close:${id}`,()=>this.handleLightningPlasmaContinuation(entry));
-  }
-
-  queueLightningPlasmaWatch(ticker) {
-    const exact=String(ticker||'');
-    if(!exact||!(this.lightningPlasmaWatches instanceof Map))return false;
-    const watches=[...this.lightningPlasmaWatches.values()].filter((w)=>String(w?.ticker||'')===exact);
-    if(!watches.length)return false;
-    if(!(this.lightningPlasmaContinuationQueue instanceof CoalescingWorkQueue)){
-      this.lightningPlasmaContinuationQueue=new CoalescingWorkQueue({maxConcurrency:1,onError:async(error,key)=>{await this.db.audit('error','lightning_plasma_continuation_queue',{key,message:String(error?.message||error)}).catch(()=>{});}});
-    }
-    for(const watch of watches)this.lightningPlasmaContinuationQueue.enqueue(`close:${String(watch.parentShadow?.id||watch.authorizationId)}`,()=>this.handleLightningPlasmaContinuation(watch.parentShadow));
-    return true;
-  }
-
-  lightningPlasmaContinuationRuntime() {
-    if(!(this.lightningPlasmaContinuationInFlight instanceof Set))this.lightningPlasmaContinuationInFlight=new Set();
-    if(!(this.lightningPlasmaWatches instanceof Map))this.lightningPlasmaWatches=new Map();
-    if(!this.lightningPlasmaContinuationStats||typeof this.lightningPlasmaContinuationStats!=='object')this.lightningPlasmaContinuationStats={version:LIGHTNING_PLASMA.version,eligible:0,authorized:0,attempted:0,opened:0,blocked:0,watching:0,duplicateSuppressed:0,maxRepeatBlocked:0,selfParentBlocked:0,modeMismatchBlocked:0,lastEvent:null};
-    return this.lightningPlasmaContinuationStats;
-  }
-
-  async handleLightningPlasmaContinuation(parentShadow) {
-    const stats=this.lightningPlasmaContinuationRuntime();
-    const s=this.settings||{};
-    const parentId=String(parentShadow?.id||''),ticker=String(parentShadow?.ticker||'');
-    const record=(status,data={})=>{stats.lastEvent={status,atMs:Date.now(),parentShadowTradeId:parentId,ticker,...data};return stats.lastEvent;};
-    if(!parentId||!ticker||parentShadow?.conceptName!=='Another Dimension'||parentShadow?.status!=='closed'||Number(parentShadow?.remainingCount||0)>1e-9)return {status:'IGNORED',reason:'not_completed_another_dimension'};
-    if(String(parentShadow.closeReason||'')!==ANOTHER_DIMENSION.lossCloseReason)return {status:'IGNORED',reason:'not_another_dimension_aurora_loss'};
-    if(s.lightningPlasmaEnabled!==true||s.geminiEnabled!==true)return {status:'IGNORED',reason:'lightning_plasma_disabled'};
-    if(String(parentShadow.conceptName||'')==='Lightning Plasma'){
-      stats.selfParentBlocked+=1;record('IGNORED',{reason:'parent_is_lightning_plasma'});
-      return {status:'IGNORED',reason:'parent_is_lightning_plasma'};
-    }
-    if(String(parentShadow.systemName||'')!==String(s.systemName)||String(parentShadow.ownerId||'')!==String(s.ownerId)){
-      stats.blocked+=1;record('BLOCKED',{reason:'owner_or_system_mismatch'});return {status:'BLOCKED',reason:'owner_or_system_mismatch'};
-    }
-    if(String(parentShadow.mode||'')!==String(s.mode||'')){
-      stats.modeMismatchBlocked+=1;stats.blocked+=1;record('BLOCKED',{reason:'mode_changed_since_shadow_close'});return {status:'BLOCKED',reason:'mode_changed_since_shadow_close'};
-    }
-    const windowMs=Math.max(1,Number(s.recoveryTrackingHours||24))*3600000;
-    if(Number(parentShadow.closedAtMs||0)>0 && Date.now()-Number(parentShadow.closedAtMs)>windowMs)return {status:'IGNORED',reason:'tracking_window_elapsed'};
-    stats.eligible+=1;
-    const authorizationId=`LIGHTNING-PLASMA-CONTINUATION:${parentId}:1`;
-    if(this.lightningPlasmaContinuationInFlight.has(authorizationId)){
-      stats.duplicateSuppressed+=1;record('DUPLICATE_SUPPRESSED',{authorizationId,scope:'local'});return {status:'DUPLICATE_SUPPRESSED',reason:'local_in_flight'};
-    }
-    this.lightningPlasmaContinuationInFlight.add(authorizationId);
-    let unlock=null;
-    const baseEpisode=(decision={})=>({id:authorizationId,systemName:s.systemName,sourceRelease:RELEASE,cohortId:String(s.resetTimestampMs||''),ticker,eventTicker:String(parentShadow.eventTicker||ticker),side:'YES',sport:String(parentShadow.sport||'Unknown'),boltAtMs:Number(parentShadow.closedAtMs||Date.now()),boltSnapshot:{version:LIGHTNING_PLASMA.version,authority:LIGHTNING_PLASMA.strategicEntryAuthority,parentShadowTradeId:parentId},athenaDecision:decision,fireCommand:{},attackSelected:'Lightning Plasma',entryId:null,entryAtMs:null,outcome:{},trackingComplete:false,updatedAtMs:Date.now()});
-    try{
-      if(typeof this.db.acquireHunterTickerLock!=='function')return {status:'BLOCKED',reason:'continuation_lock_unavailable'};
-      unlock=await this.db.acquireHunterTickerLock(s.systemName,`lightning-plasma-continuation:${parentId}`);
-      if(!unlock){stats.duplicateSuppressed+=1;record('DUPLICATE_SUPPRESSED',{authorizationId,scope:'database_lock'});return {status:'DUPLICATE_SUPPRESSED',reason:'database_lock_busy'};}
-      const existing=typeof this.db.opportunityEpisode==='function'?await this.db.opportunityEpisode(authorizationId).catch(()=>null):null;
-      const existingStatus=String(existing?.athenaDecision?.lightningPlasmaContinuation?.status||existing?.athenaDecision?.decision||'');
-      if(existing?.entryId||['OPENED','BLOCKED'].includes(existingStatus)){
-        stats.duplicateSuppressed+=1;record('DUPLICATE_SUPPRESSED',{authorizationId,scope:'durable_episode',existingStatus,entryId:existing?.entryId||null});return {status:'DUPLICATE_SUPPRESSED',reason:'durable_authorization_already_consumed',entryId:existing?.entryId||null};
-      }
-      const authorizedAtMs=Number(existing?.athenaDecision?.lightningPlasmaContinuation?.authorizedAtMs||Date.now());
-      const lineage={version:LIGHTNING_PLASMA.version,status:'AUTHORIZED',terminal:false,authorizationId,parentShadowTradeId:parentId,parentConcept:String(parentShadow.conceptName||''),parentCloseReason:String(parentShadow.closeReason||''),parentRealizedPnlCents:Number(parentShadow.pnlCents||0),parentExitPriceCents:Number(parentShadow.exitPriceCents||0),parentClosedAtMs:Number(parentShadow.closedAtMs||0),sourceCosmo:String(parentShadow.sourceFeeder||''),sourceCosmoTradeId:String(parentShadow.sourceTradeId||''),authorizedAtMs,fullExecutionSafetyRequired:true,normalStrategicDiscoveryBypassed:true,reboundRequired:true};
-      if(existingStatus!=='AUTHORIZED'&&existingStatus!=='WATCHING'){
-        await this.db.upsertOpportunityEpisode(baseEpisode({decision:'AUTHORIZED',reason:'another_dimension_aurora_authorized_lightning_plasma',strategicAuthority:false,lightningPlasmaContinuation:lineage}));
-        stats.authorized+=1;record('AUTHORIZED',{authorizationId});
-      }
-      const watch={authorizationId,parentShadow,authorizedAtMs,ticker,eventTicker:String(parentShadow.eventTicker||ticker)};
-      this.lightningPlasmaWatches.set(authorizationId,watch);
-      return this.attemptLightningPlasmaContinuation(watch);
-    }catch(error){
-      await this.db.audit('error','lightning_plasma_continuation_failed',{authorizationId,parentShadowTradeId:parentId,ticker,message:String(error?.message||error)}).catch(()=>{});
-      stats.blocked+=1;record('BLOCKED',{reason:'continuation_exception',authorizationId});
-      return {status:'BLOCKED',reason:'continuation_exception'};
-    }finally{
-      if(unlock)await unlock().catch(()=>{});
-      this.lightningPlasmaContinuationInFlight.delete(authorizationId);
-    }
-  }
-
-  async attemptLightningPlasmaContinuation(watch) {
-    const stats=this.lightningPlasmaContinuationRuntime();
-    const s=this.settings||{};
-    const authorizationId=String(watch?.authorizationId||'');
-    const parentShadow=watch?.parentShadow;
-    const parentId=String(parentShadow?.id||'');
-    const ticker=String(watch?.ticker||parentShadow?.ticker||'');
-    const record=(status,data={})=>{stats.lastEvent={status,atMs:Date.now(),parentShadowTradeId:parentId,ticker,authorizationId,...data};return stats.lastEvent;};
-    if(!authorizationId||!parentId||!ticker)return {status:'IGNORED',reason:'watch_incomplete'};
-    const windowMs=Math.max(1,Number(s.recoveryTrackingHours||24))*3600000;
-    if(Number(parentShadow.closedAtMs||0)>0 && Date.now()-Number(parentShadow.closedAtMs)>windowMs){
-      this.lightningPlasmaWatches.delete(authorizationId);
-      stats.blocked+=1;record('BLOCKED',{reason:'tracking_window_elapsed'});
-      return {status:'BLOCKED',reason:'tracking_window_elapsed'};
-    }
-    const existing=typeof this.db.opportunityEpisode==='function'?await this.db.opportunityEpisode(authorizationId).catch(()=>null):null;
-    const existingStatus=String(existing?.athenaDecision?.lightningPlasmaContinuation?.status||existing?.athenaDecision?.decision||'');
-    if(existing?.entryId||['OPENED','BLOCKED'].includes(existingStatus)){
-      this.lightningPlasmaWatches.delete(authorizationId);
-      return {status:'DUPLICATE_SUPPRESSED',reason:'durable_authorization_already_consumed',entryId:existing?.entryId||null};
-    }
-    const refreshed=await this.freshExecutionSnapshot(ticker);
-    if(!refreshed?.marketFresh||!refreshed?.bookFresh||!refreshed?.quote){
-      stats.watching+=1;record('WATCHING',{reason:'fresh_executable_market_unavailable'});
-      return {status:'WATCHING',reason:'fresh_executable_market_unavailable'};
-    }
-    const q={...refreshed.quote,ticker,eventTicker:String(refreshed.quote.eventTicker||refreshed.quote.ticker||ticker)};
-    const expectedEvent=String(parentShadow.eventTicker||ticker),status=String(q.status||'').toLowerCase();
-    if(String(q.eventTicker||ticker)!==expectedEvent){
-      this.lightningPlasmaWatches.delete(authorizationId);stats.blocked+=1;record('BLOCKED',{reason:'event_identity_mismatch'});
-      await this.db.upsertOpportunityEpisode({...(existing||{}),id:authorizationId,athenaDecision:{decision:'BLOCKED',reason:'event_identity_mismatch',lightningPlasmaContinuation:{status:'BLOCKED',terminal:true,authorizationId}},updatedAtMs:Date.now()}).catch(()=>{});
-      return {status:'BLOCKED',reason:'event_identity_mismatch'};
-    }
-    if(status!=='active'||Boolean(q.result)){
-      this.lightningPlasmaWatches.delete(authorizationId);stats.blocked+=1;record('BLOCKED',{reason:'market_not_active'});
-      await this.db.upsertOpportunityEpisode({...(existing||{}),id:authorizationId,athenaDecision:{decision:'BLOCKED',reason:'market_not_active',lightningPlasmaContinuation:{status:'BLOCKED',terminal:true,authorizationId}},updatedAtMs:Date.now()}).catch(()=>{});
-      return {status:'BLOCKED',reason:'market_not_active'};
-    }
-    const signal=plasmaSignalState(parentShadow,q,null,s,Number(parentShadow.exitPriceCents||0));
-    if(!signal.qualified){
-      stats.watching+=1;record('WATCHING',{reason:signal.reason,bidCents:signal.bidCents,troughCents:signal.troughCents,reboundCents:signal.reboundCents});
-      await this.db.upsertOpportunityEpisode({...(existing||{}),id:authorizationId,athenaDecision:{decision:'WATCHING',reason:signal.reason,lightningPlasmaContinuation:{status:'WATCHING',terminal:false,authorizationId,reboundCents:signal.reboundCents,troughCents:signal.troughCents}},updatedAtMs:Date.now()}).catch(()=>{});
-      return {status:'WATCHING',reason:signal.reason};
-    }
-    stats.attempted+=1;record('ATTEMPTED',{authorizationId,bidCents:signal.bidCents,askCents:signal.askCents,reboundCents:signal.reboundCents});
-    const opened=await this.strategy.executeLightningPlasmaContinuation(q,parentShadow,{authorizationId,authorizedAtMs:Number(watch.authorizedAtMs||Date.now()),recoveryContext:{troughCents:signal.troughCents,reboundCents:signal.reboundCents}});
-    if(!opened){
-      stats.watching+=1;record('WATCHING',{reason:'hard_safety_or_execution_blocked'});
-      return {status:'WATCHING',reason:'hard_safety_or_execution_blocked'};
-    }
-    this.lightningPlasmaWatches.delete(authorizationId);
-    stats.opened+=1;record('OPENED',{authorizationId,entryId:opened.id,entryPriceCents:Number(opened.entryPriceCents||0)});
-    const parentDurable=typeof this.db?.entryById==='function'?await this.db.entryById(parentId).catch(()=>null):parentShadow;
-    if(parentDurable&&typeof this.db?.updateEntry==='function'){
-      const feederState={...(parentDurable.feederState||parentShadow.feederState||{}),universe:'Gemini',lightningPlasmaEntryId:opened.id,lightningPlasmaOpenedAtMs:Number(opened.openedAtMs||Date.now()),lightningPlasmaAuthorizationId:authorizationId};
-      await this.db.updateEntry(parentId,{feederState,updatedAtMs:Date.now()}).catch(()=>{});
-      this.rememberAnotherDimension({...parentDurable,feederState,updatedAtMs:Date.now()});
-    }
-    const openedDecision={decision:'OPENED',reason:'lightning_plasma_continuation_opened',strategicAuthority:false,lightningPlasmaContinuation:{version:LIGHTNING_PLASMA.version,status:'OPENED',terminal:true,authorizationId,parentShadowTradeId:parentId,repeatIndex:1,maxRepeats:1,entryId:opened.id,entryAtMs:Number(opened.openedAtMs||Date.now()),entryPriceCents:Number(opened.entryPriceCents||0)}};
-    await this.db.upsertOpportunityEpisode({id:authorizationId,systemName:s.systemName,sourceRelease:RELEASE,cohortId:String(s.resetTimestampMs||''),ticker,eventTicker:String(parentShadow.eventTicker||ticker),side:'YES',sport:String(parentShadow.sport||'Unknown'),athenaDecision:openedDecision,fireCommand:structuredClone(opened.entryConfig?.athenaFire||{}),attackSelected:'Lightning Plasma',entryId:opened.id,entryAtMs:Number(opened.openedAtMs||Date.now()),updatedAtMs:Date.now()}).catch(()=>{});
-    await this.db.audit('info','lightning_plasma_continuation_opened',{authorizationId,parentShadowTradeId:parentId,ticker,entryId:opened.id,entryPriceCents:Number(opened.entryPriceCents||0),reboundCents:Number(opened.entryConfig?.lightningPlasmaContinuation?.reboundCents||0),closeToEntryLatencyMs:Math.max(0,Number(opened.openedAtMs||Date.now())-Number(parentShadow.closedAtMs||watch.authorizedAtMs||0))}).catch(()=>{});
-    return {status:'OPENED',authorizationId,entry:opened};
-  }
-
   async init() {
     await this.db.init();
     const loadedSettings = await this.db.loadSettings(freshInstallSettings());
@@ -1455,8 +779,7 @@ export class SagittariusEngine {
             // CW3 hot path is memory-only. CI1's unique crash episode arms an
             // independent rebound watch; only meaningful state transitions or
             // a READY execution attempt are queued off the quote callback.
-            this.observeCrystalWallQuote(q,state);
-            this.observeJusticeArrowQuote(q,state);
+            this.saintDesk.observe(q,state);
           } catch(e) {
             void this.db.audit('error','crash_intelligence_quote',{ticker:q.ticker,message:String(e?.message||e)}).catch(()=>{});
           }
@@ -1467,8 +790,6 @@ export class SagittariusEngine {
         try { this.observeAnotherDimensionQuote(q); } catch(error) {
           void this.db.audit('error','another_dimension_quote_observer',{ticker:q?.ticker||null,message:String(error?.message||error)}).catch(()=>{});
         }
-        this.queueAthenaOpportunityEvaluation(q?.ticker);
-        if(q?.ticker)this.queueLightningPlasmaWatch(q.ticker);
       },
       onPrivate: () => this.queueReconcile(),
     });
@@ -1494,9 +815,6 @@ export class SagittariusEngine {
       athena: this.legacyAthena,
       getSettings: () => this.settings,
       onOpportunityCompleted: (episode) => this.athenaCommander?.learnEpisode?.(episode),
-      onPositionClosed: (entry) => {
-        this.queueScarletContinuation(entry);
-      },
     });
     this.goldenEye = new GoldenEye({
       db:this.db, market:this.market, getSettings:()=>this.settings,
@@ -1531,7 +849,6 @@ export class SagittariusEngine {
           if(!rows.some((x)=>String(x.id)===String(entry.id)))this.activeCosmosByTicker.set(ticker,[...rows,entry]);
           this.anotherDimensionSourcePeaks.set(String(entry.id),Math.max(Number(entry.entryPriceCents||0),Number(entry.peakPriceCents||0)));
         }
-        this.queueAthenaOpportunityEvaluation(entry?.ticker);
       },
       onShadowAttackOpened: (entry) => {
         this.rememberAnotherDimension(entry);
@@ -1544,7 +861,6 @@ export class SagittariusEngine {
         if(Number(entry?.pnlCents||0)>0&&String(entry?.closeReason||'')===ANOTHER_DIMENSION.profitableCloseReason){this.anotherDimensionStats.profitClosed+=1;}
         else if(entry?.status==='closed'){
           this.anotherDimensionStats.lossClosed+=1;
-          if(String(entry?.closeReason||'')===ANOTHER_DIMENSION.lossCloseReason)this.queueLightningPlasmaContinuation(entry);
         }
         if(entry?.status==='closed')this.anotherDimensionStats.realizedPnlCents=Number(this.anotherDimensionStats.realizedPnlCents||0)+Number(entry?.pnlCents||0);
         this.anotherDimensionStats.lastEvent={status:'CLOSED',atMs:Date.now(),entryId:entry?.id||null,ticker:entry?.ticker||null,closeReason:entry?.closeReason||null,pnlCents:Number(entry?.pnlCents||0)};
@@ -1556,8 +872,7 @@ export class SagittariusEngine {
     });
     await this.strategy.init({backgroundResearch:true});
     await this.hydrateAnotherDimension();
-    await this.hydrateCrystalWallV3();
-    await this.hydrateJusticeArrowV2();
+
     await this.refreshFeederPriorityTickers();
     const trackers = typeof this.db?.trackerHistoryRows==='function'
       ? await this.db.trackerHistoryRows(this.settings.systemName,100)
@@ -1774,204 +1089,6 @@ export class SagittariusEngine {
         await this.strategy.materializePhoenixSignal(live,qualification);
       }finally{try{releaseSimulationWork?.();}catch{}}
     });
-  }
-
-  queueAthenaOpportunityEvaluation(ticker) {
-    if (!ticker || !this.running || !this.strategy || !this.atomicThunderBolt || !this.athenaCommander) return;
-    if (!this.entryExecutionGate().allowed) return;
-    const simulationToken=this.settings?.mode==='SIMULATION'?this.simulationMutationGate.capture():null;
-    // EAC2 is the quote-event authority boundary. R57's scanner path used EAC1
-    // but this centralized quote path bypassed it, allowing A8/Athena FIRE to
-    // run before a later createHunter() Game Clock rejection. No expensive
-    // intelligence is queued unless a current lane is clock-admissible or has
-    // earned one bounded authority probe.
-    if(!this.shouldQueueInitialExposure(ticker,{allowProbe:true}))return;
-    if (this.athenaOpportunityTimers.has(ticker)) return;
-    const timer=setTimeout(()=>{
-      this.athenaOpportunityTimers.delete(ticker);
-      const queue=this.entryEvaluationQueue||(this.entryEvaluationQueue=new CoalescingWorkQueue({maxConcurrency:ENTRY_EVALUATION_CONCURRENCY}));
-      queue.enqueue(`athena:${ticker}`,async()=>{
-        let releaseSimulationWork=null;
-        if(this.settings?.mode==='SIMULATION'){
-          releaseSimulationWork=this.simulationMutationGate.enter(simulationToken);
-          if(!releaseSimulationWork)return;
-        }
-        try{
-          const q=this.market?.getQuote?.(ticker);if(!q)return;
-          await this.evaluateNewGenerationOpportunities(new Map([[ticker,q]]),{onlyTicker:ticker});
-        }catch(e){await this.db.audit('error','athena_opportunity_quote_evaluation',{ticker,message:String(e?.message||e)}).catch(()=>{});}
-        finally{try{releaseSimulationWork?.();}catch{}}
-      });
-    },125);
-    this.athenaOpportunityTimers.set(ticker,timer);
-  }
-
-  async evaluateNewGenerationOpportunities(marketMap,{onlyTicker=null}={}) {
-    if (!this.entryExecutionGate().allowed || !this.atomicThunderBolt || !this.athenaCommander || !this.strategy) return [];
-    // Telemetry/dedup state is constructor-owned in production, but keep the
-    // authority path self-healing for focused harnesses and restart/recovery
-    // edges. These maps can only suppress duplicate work; they never authorize
-    // an entry.
-    if(!(this.athenaDecisionMemo instanceof Map))this.athenaDecisionMemo=new Map();
-    if(!(this.athenaDecisionInFlight instanceof Set))this.athenaDecisionInFlight=new Set();
-    if(!this.entryDecisionDedupStats||typeof this.entryDecisionDedupStats!=='object')this.entryDecisionDedupStats={athenaEvaluated:0,athenaUnchangedSuppressed:0,athenaInFlightSuppressed:0,athenaChangedStateRetries:0};
-    const s=this.settings, now=Date.now();
-    // EAC3 defense-in-depth: prove the hard clock/window boundary before any
-    // DB fanout, Cosmos GREEN work, or Athena ranking.
-    // A PROBE is resolved once through the authoritative GCA2 refresh and then
-    // re-evaluated; failure remains upstream and never turns into a post-FIRE
-    // Game Clock choke.
-    const candidates=[];
-    for(const [ticker,original] of marketMap||[]){
-      if(onlyTicker&&ticker!==onlyTicker)continue;
-      const q=original;if(!q)continue;
-      let admission=this.entryChainAdmissionForQuote(q,{lane:'ANY',now:Date.now()});
-      if(admission.action==='PROBE'){
-        const refreshed=await this.refreshGameClockForQuote(q,{forceFresh:true}).catch(()=>null);
-        if(refreshed?.gameClockState)admission=this.entryChainAdmissionForQuote(q,{lane:'ANY',now:Date.now()});
-        else admission={action:'BLOCK',reason:'game_clock_probe_failed',stage:admission.stage||null,lane:admission.lane||null};
-      }
-      if(admission.action!=='ALLOW'){
-        await this.db.audit('info','entry_chain_upstream_admission_blocked',{ticker:q.ticker,eventTicker:q.eventTicker||q.ticker,reason:admission.reason,stage:admission.stage||null,lane:admission.lane||null,lastEligibleAtMs:admission.lastEligibleAtMs||null,readyAtMs:admission.readyAtMs||null}).catch(()=>{});
-        continue;
-      }
-      candidates.push(q);
-    }
-    if(!candidates.length)return[];
-    const recoveryCutoff=Date.now()-Math.max(1,Number(s.recoveryTrackingHours||24))*3600000;
-    const [openRows,recoveryRows]=await Promise.all([
-      (typeof this.db?.openEntries==='function'?this.db.openEntries(s.systemName):this.db.entries(s.systemName,{limit:5000})).catch(()=>[]),
-      (typeof this.db?.recoverySourceEntries==='function'?this.db.recoverySourceEntries(s.systemName,{sinceMs:recoveryCutoff}):this.db.entries(s.systemName,{limit:5000})).catch(()=>[]),
-    ]);
-    const rows=openRows||[];
-    const cosmosRows=rows.filter(e=>ACTIVE_FEEDER_CONCEPTS.has(e.conceptName)&&openLike(e.status));
-    const recoveryLosses=typeof this.db?.recoverySourceEntries==='function'?(recoveryRows||[]):this.strategy.recoverySourcesFromEntries(recoveryRows||[],s);
-    const observations=await this.strategy.recoveryObservationsBySource(recoveryLosses.map((e)=>e.id)).catch(()=>new Map());
-    const maxRays=Math.max(1,Math.floor(Number(s.lightningPlasmaMaxStrikes||1)));
-    // One ray can never reserve more than its equal share of the operator's
-    // total field budget. The DB reservation below authoritatively caps both
-    // ray count and aggregate budget across processes.
-    const fieldBudgetCents=Math.max(1,Number(s.lightningPlasmaFieldStakeCents||0));
-    const rayStakeCents=Math.max(1,Math.floor(fieldBudgetCents/maxRays));
-    // R59/LP1-F2: Plasma fields are defined by independently qualified *Cosmos*,
-    // never by the number of active Atomic Thunder Bolts. Build one current
-    // field from the exact source quotes available in MarketHub/this scan.
-    const plasmaMarketMap=new Map();
-    for(const source of cosmosRows){const quote=marketMap?.get?.(source.ticker)||this.market?.getQuote?.(source.ticker)||null;if(quote)plasmaMarketMap.set(String(source.ticker),quote);}
-    const plasmaField=s.lightningPlasmaEnabled===true?lightningPlasmaFieldSelection(cosmosRows,plasmaMarketMap,s,now):{fieldId:null,sourceCount:0,independentEventCount:0,minCosmos:LIGHTNING_PLASMA.minCosmos,minStrikes:LIGHTNING_PLASMA.minStrikes,maxStrikes:maxRays,qualifies:false,candidates:[]};
-    const fieldWindowMs=Math.max(1000,Number(s.lightningPlasmaFieldWindowSeconds??LIGHTNING_PLASMA.fieldWindowMs/1000)*1000);
-    const fieldExpiresAtMs=plasmaField.qualifies&&plasmaField.candidates.length?Math.min(...plasmaField.candidates.map(x=>Number(x?.qualification?.observedAtMs||now)+fieldWindowMs)):now;
-    const fieldId=plasmaField.fieldId||null;
-    const plasmaByTicker=new Map((plasmaField.candidates||[]).map(x=>[String(x?.source?.ticker||''),x]));
-    const created=[];
-    for(const original of candidates){
-      const q={...original};
-      // R52: Athena's historical sport profiles are only useful when the live
-      // Bolt receives the same deterministic classification. Do this locally
-      // with zero database work so quote-rate evaluation cannot create a new
-      // pressure path.
-      const detectedSport=classifyDeterministic(q.ticker,q.title||q.marketTitle||'')?.sportName||'Unknown';
-      if(!q.sport||String(q.sport)==='Unknown')q.sport=detectedSport;
-      if(!q.sportName||String(q.sportName)==='Unknown')q.sportName=detectedSport;
-      const state=q.gameClockState||{};
-      if(isConfirmedGameClockState(state,q.eventTicker||q.ticker)&&Number(state.startTimeMs)>0)q.gameMinutes=Math.max(0,(now-Number(state.startTimeMs))/60000);
-      const cosmos=cosmosRows.filter(e=>String(e.ticker||'')===String(q.ticker||''));
-      // Keep CI1 current for Dragon/Crash-Recovery specialist context and
-      // historical research. It has no veto over the R60 GREEN command path.
-      // Use the quote's own observation time, not wall-clock now, so an actually
-      // stale quote cannot manufacture a fresh crash-state timestamp.
-      if(typeof this.learning?.observeCrashQuote==='function'){
-        const observedAtMs=Math.min(Date.now(),Math.max(1,Number(q?.quoteAtMs||q?.updatedAtMs||Date.now())));
-        try{this.learning.observeCrashQuote(q,s,observedAtMs);}catch(error){await this.db.audit('warning','ci1_candidate_refresh_failed',{ticker:q.ticker,message:String(error?.message||error)}).catch(()=>{});}
-      }
-      const crashSignal=typeof this.learning?.crashEntrySignal==='function'?this.learning.crashEntrySignal(q.ticker):null;
-      const crashState=typeof this.learning?.crashState==='function'?this.learning.crashState(q.ticker):null;
-      const recoverySource=recoveryLosses.filter(e=>String(e.ticker||'')===String(q.ticker||'')).sort((a,b)=>Number(b.closedAtMs||0)-Number(a.closedAtMs||0))[0]||null;
-      let recoveryContext=null;
-      if(recoverySource){
-        const obs=observations.get(String(recoverySource.id))||null;
-        const bid=Number(q.yesBid||0),exit=Number(recoverySource.exitPriceCents||0),persisted=Number(obs?.trough_cents||0);
-        const trough=[bid,exit,persisted].filter(v=>v>0).reduce((a,b)=>Math.min(a,b),Infinity);
-        recoveryContext={eligible:true,sourceTradeId:recoverySource.id,sourceConcept:recoverySource.conceptName,troughCents:Number.isFinite(trough)?trough:exit,reboundCents:Number.isFinite(trough)?Math.max(0,bid-trough):0,observationId:obs?.id||null};
-      }
-      const plasmaStrike=plasmaByTicker.get(String(q.ticker||''))||null;
-      const aeCandidate=this.activeAthenaExclamationCandidate(q.ticker,now);
-      const preliminaryFieldContext={version:LIGHTNING_PLASMA.version,fieldId,lightningPlasmaQualified:plasmaField.qualifies===true,currentTickerEligible:Boolean(plasmaStrike),currentEventEligible:Boolean(plasmaStrike),sourceCount:Number(plasmaField.sourceCount||0),cosmoCount:cosmos.length,independentEventCount:Number(plasmaField.independentEventCount||0),minCosmos:Number(plasmaField.minCosmos||LIGHTNING_PLASMA.minCosmos),minStrikes:Number(plasmaField.minStrikes||LIGHTNING_PLASMA.minStrikes),maxRays,rayStakeCents,fieldBudgetCents,expiresAtMs:fieldExpiresAtMs,sourceCosmoId:plasmaStrike?.source?.id||null,athenaExclamationCandidate:aeCandidate,goldSaintCount:Number(aeCandidate?.saintCount||0)};
-      // R61 Scarlet Needle no longer participates in the Bolt/retracement lane.
-      // These fresh features remain normal Athena context for ordinary Attacks.
-      const survivalFeatures=atomicThunderBoltFeatures({q,history:this.market?.getHistory?.(q.ticker)||[],settings:s,cosmos,crashSignal,recoveryContext,fieldContext:preliminaryFieldContext,now});
-      const openEntriesOnTicker=(rows||[]).filter(e=>String(e.ticker||'')===String(q.ticker||'')&&openLike(e.status));
-      const preTriggerContext={cosmos,crashSignal,crashState,survivalFeatures,recoveryContext,recoverySource,fieldContext:preliminaryFieldContext,openEntriesOnTicker};
-      const atbAdmission=await this.resolveEntryChainAdmission(q,{lane:'ATB',forceProbe:true});
-      let bolt=null;
-      if(atbAdmission.action==='ALLOW')bolt=await this.atomicThunderBolt.detect(q,{cosmos,crashSignal,crashState,recoveryContext,fieldContext:preliminaryFieldContext,now});
-      else await this.db.audit('info','atomic_thunder_green_admission_blocked',{ticker:q.ticker,eventTicker:q.eventTicker||q.ticker,reason:atbAdmission.reason,stage:atbAdmission.stage||null,lastEligibleAtMs:atbAdmission.lastEligibleAtMs||null,readyAtMs:atbAdmission.readyAtMs||null}).catch(()=>{});
-      if(!bolt)continue;
-      // COSMO_GREEN earns only a Bolt, never clock authority. Re-prove fresh
-      // GCA2 authorization before Athena so a stale/final event cannot FIRE.
-      const postBoltAdmission=await this.resolveEntryChainAdmission(q,{lane:'POST_BOLT',forceProbe:true});
-      if(postBoltAdmission.action!=='ALLOW'){
-        await this.db.audit('info','post_bolt_clock_admission_blocked',{boltId:bolt.id,ticker:q.ticker,eventTicker:q.eventTicker||q.ticker,reason:postBoltAdmission.reason,lastEligibleAtMs:postBoltAdmission.lastEligibleAtMs||null}).catch(()=>{});
-        this.recordEntryCandidateStage({candidateId:this.candidateIdForBolt(bolt),boltId:bolt.id,ticker:q.ticker,eventTicker:q.eventTicker||q.ticker,stage:'POST_BOLT_BLOCKED',status:'BLOCKED',reason:postBoltAdmission.reason});
-        continue;
-      }
-      if(isConfirmedGameClockState(q.gameClockState,q.eventTicker||q.ticker)&&Number(q.gameClockState.startTimeMs)>0)q.gameMinutes=Math.max(0,(Date.now()-Number(q.gameClockState.startTimeMs))/60000);
-      const eventAdmission=await this.strategy.hunterEventAdmissionState(q).catch(()=>null);
-      if(!eventAdmission){await this.db.audit('warning','post_bolt_event_policy_unavailable',{boltId:bolt.id,ticker:q.ticker}).catch(()=>{});this.recordEntryCandidateStage({candidateId:this.candidateIdForBolt(bolt),boltId:bolt.id,ticker:q.ticker,eventTicker:q.eventTicker||q.ticker,stage:'POST_BOLT_BLOCKED',status:'BLOCKED',reason:'event_policy_unavailable'});continue;}
-      if(eventAdmission.eventCapBlocked){await this.db.audit('info','post_bolt_event_cap_blocked',{boltId:bolt.id,ticker:q.ticker,eventTicker:eventAdmission.eventTicker,activeEntries:eventAdmission.activeEntries,maxEntriesPerTrade:eventAdmission.maxEntriesPerTrade}).catch(()=>{});this.recordEntryCandidateStage({candidateId:this.candidateIdForBolt(bolt),boltId:bolt.id,ticker:q.ticker,eventTicker:q.eventTicker||q.ticker,stage:'POST_BOLT_BLOCKED',status:'BLOCKED',reason:'event_entry_cap'});continue;}
-      const athenaExclamationEligible=Boolean(preliminaryFieldContext.athenaExclamationCandidate);
-      if(eventAdmission.cooldownBlocked&&!athenaExclamationEligible){await this.db.audit('info','post_bolt_cooldown_blocked',{boltId:bolt.id,ticker:q.ticker,eventTicker:eventAdmission.eventTicker,hunterCooldownMinutes:eventAdmission.hunterCooldownMinutes,cooldownScope:eventAdmission.cooldownScope,latestHunterEntryMs:eventAdmission.latestHunterEntryMs}).catch(()=>{});this.recordEntryCandidateStage({candidateId:this.candidateIdForBolt(bolt),boltId:bolt.id,ticker:q.ticker,eventTicker:q.eventTicker||q.ticker,stage:'POST_BOLT_BLOCKED',status:'BLOCKED',reason:'hunter_cooldown'});continue;}
-      const fieldContext={...preliminaryFieldContext};
-      const commandContext={cosmos,crashSignal,crashState,recoveryContext,recoverySource,fieldContext,entryAdmission:eventAdmission,openEntriesOnTicker};
-      const candidateId=this.candidateIdForBolt(bolt),decisionFingerprint=this.athenaStateFingerprint({bolt,q,crashState,cosmos,recoveryContext,fieldContext,eventAdmission,openEntriesOnTicker:commandContext.openEntriesOnTicker});
-      const priorDecision=this.athenaDecisionMemo.get(String(bolt.id));
-      if(priorDecision?.fingerprint===decisionFingerprint){this.entryDecisionDedupStats.athenaUnchangedSuppressed+=1;continue;}
-      if(this.athenaDecisionInFlight.has(String(bolt.id))){this.entryDecisionDedupStats.athenaInFlightSuppressed+=1;continue;}
-      if(priorDecision)this.entryDecisionDedupStats.athenaChangedStateRetries+=1;
-      this.athenaDecisionInFlight.add(String(bolt.id));this.entryDecisionDedupStats.athenaEvaluated+=1;
-      let decision=null;
-      try{decision=await this.athenaCommander.decide(bolt,commandContext);this.setBoundedRuntimeMap(this.athenaDecisionMemo,String(bolt.id),{fingerprint:decisionFingerprint,decision:String(decision?.decision||''),reason:String(decision?.reason||''),atMs:Date.now()},ENTRY_CANDIDATE_FUNNEL.maximumCandidates);}
-      finally{this.athenaDecisionInFlight.delete(String(bolt.id));}
-      this.atomicThunderBolt.noteDecision(bolt,decision);
-      if(decision.decision!=='FIRE'){
-        this.recordEntryCandidateStage({candidateId,boltId:bolt.id,ticker:q.ticker,eventTicker:q.eventTicker||q.ticker,stage:decision.decision==='WATCH'?'ATHENA_WATCH':'ATHENA_REJECT',status:'BLOCKED',reason:decision.reason||String(decision.decision||'reject').toLowerCase()});
-        continue;
-      }
-      this.recordEntryCandidateStage({candidateId,boltId:bolt.id,ticker:q.ticker,eventTicker:q.eventTicker||q.ticker,stage:'ATHENA_FIRE',status:'PASS',reason:decision.reason||'fire'});
-      // AE1 qualifications now originate only from a real Athena-selected Gold
-      // Saint. Recording the vote has no authority over the current FIRE and
-      // cannot execute a Big Bang by itself; it may form a durable candidate
-      // for a future Bolt on this exact ticker.
-      if(GOLD_SAINT_ATTACKS.has(String(decision.selectedAttack||''))){
-        try{
-          if(typeof this.strategy?.athenaExclamation?.recordQualification==='function')await this.strategy.athenaExclamation.recordQualification({conceptName:String(decision.selectedAttack),ticker:q.ticker,eventTicker:q.eventTicker||q.ticker,qualifiedAtMs:Date.now(),priceCents:Number(q.yesAsk||0),bidCents:Number(q.yesBid||0),sourceFeeder:cosmos?.[0]?.conceptName||null,sourceTradeId:cosmos?.[0]?.id||null,gameMinutes:q.gameMinutes??null,qualificationSnapshot:{version:'A3-GOLD-SAINT-Q1',boltId:bolt.id,commandHash:decision.fireCommand?.commandHash||null,selectedAttack:String(decision.selectedAttack),fieldContext:structuredClone(fieldContext)}});
-        }catch(error){await this.db.audit('warning','athena_gold_saint_vote_failed',{boltId:bolt.id,ticker:q.ticker,concept:decision.selectedAttack,message:String(error?.message||error)}).catch(()=>{});}
-      }
-      let plasmaReservation=null;
-      if(decision.selectedAttack==='Lightning Plasma'&&String(decision.fireCommand?.authorityMode||decision.authorityMode||'')!==LIGHTNING_PLASMA.strategicEntryAuthority){
-        // LP2 continuation never enters this Cosmo GREEN loop. Any ordinary
-        // Athena selection of Plasma is the retired LP1 field path and must
-        // fail closed instead of opening a first-entry strike.
-        if(fieldContext.lightningPlasmaQualified!==true||fieldContext.currentTickerEligible!==true||!fieldId||Number(fieldExpiresAtMs)<=Date.now()){
-          await this.db.audit('info','athena_fire_execution_aborted',{boltId:bolt.id,ticker:q.ticker,concept:'Lightning Plasma',reason:'lightning_plasma_field_no_longer_executable',fieldId,independentEventCount:fieldContext.independentEventCount}).catch(()=>{});
-          this.recordEntryCandidateStage({candidateId,boltId:bolt.id,ticker:q.ticker,eventTicker:q.eventTicker||q.ticker,stage:'EXECUTION_BLOCKED',status:'BLOCKED',reason:'lightning_plasma_field_no_longer_executable'});
-          continue;
-        }
-        plasmaReservation=await this.db.reserveLightningPlasmaRay({systemName:s.systemName,fieldId,eventTicker:q.eventTicker||q.ticker,boltId:bolt.id,stakeCents:Number(decision.fireCommand?.stakeCents||rayStakeCents),fieldBudgetCents,maxRays,expiresAtMs:fieldExpiresAtMs}).catch(()=>null);
-        if(!plasmaReservation?.ok){
-          await this.db.audit('info','athena_fire_execution_aborted',{boltId:bolt.id,ticker:q.ticker,concept:'Lightning Plasma',reason:`lightning_plasma_${plasmaReservation?.reason||'reservation_failed'}`,fieldId,maxRays}).catch(()=>{});
-          this.recordEntryCandidateStage({candidateId,boltId:bolt.id,ticker:q.ticker,eventTicker:q.eventTicker||q.ticker,stage:'EXECUTION_BLOCKED',status:'BLOCKED',reason:`lightning_plasma_${plasmaReservation?.reason||'reservation_failed'}`});
-          continue;
-        }
-      }
-      this.recordEntryCandidateStage({candidateId,boltId:bolt.id,ticker:q.ticker,eventTicker:q.eventTicker||q.ticker,stage:'EXECUTION_ELIGIBLE',status:'PASS',reason:'fire_and_hard_preconditions_ready'});
-      const e=await this.strategy.executeAthenaFire(q,bolt,decision,commandContext);
-      if(e){
-        created.push(e);this.atomicThunderBolt.consume(bolt.id,q.ticker);
-        if(plasmaReservation?.ok)await this.db.linkLightningPlasmaReservation({systemName:s.systemName,fieldId,boltId:bolt.id,entryId:e.id}).catch(()=>{});
-      }
-    }
-    return created;
   }
 
   queueGoldenEyeEvaluation(ticker) {
@@ -2206,18 +1323,6 @@ export class SagittariusEngine {
     return this.feederPriorityTickers;
   }
 
-  // R51 compatibility wrappers.  These names are retained only so an older
-  // callback cannot accidentally reopen the distributed R50 entry graph.
-  // Every real new-generation exposure is routed back through Bolt -> Athena.
-  queueLightningPlasmaEvaluation() {
-    if (!this.running || this.settings.lightningPlasmaEnabled !== true) return;
-    for (const q of this.lastScanMarkets || []) this.queueAthenaOpportunityEvaluation(q?.ticker);
-  }
-
-  queueFeederHunterEvaluation(ticker) {
-    this.queueAthenaOpportunityEvaluation(ticker);
-  }
-
   async refreshRecoveryPriorityTickers() {
     if (!this.strategy) {
       this.recoveryPriorityTickers = new Set();
@@ -2227,16 +1332,13 @@ export class SagittariusEngine {
     // watches. Neither specialist may evict the other's armed ticker during a
     // refresh/restart. Active CI1 CRASHING/REBOUND_CONFIRMED tickers are also
     // carried independently by crashPriorityTickers.
-    const watches=[];
+    const watches=[...(this.saintDesk?.watches.values()||[])];
     if(this.settings.recoveryHunterEnabled===true&&this.crystalWallWatches instanceof Map)watches.push(...this.crystalWallWatches.values());
     if(this.settings.justiceArrowEnabled===true&&this.justiceArrowWatches instanceof Map)watches.push(...this.justiceArrowWatches.values());
     this.recoveryPriorityTickers = new Set(watches.filter((w)=>!w?.terminal&&String(w?.status||'')!=='EXPIRED').map((w)=>String(w?.ticker||'')).filter(Boolean));
     return this.recoveryPriorityTickers;
   }
 
-  queueRecoveryEvaluation(ticker) {
-    this.queueAthenaOpportunityEvaluation(ticker);
-  }
 
   refreshCrashPriorityTickers() {
     if (!this.learning) {
@@ -2252,9 +1354,6 @@ export class SagittariusEngine {
     return this.crashPriorityTickers;
   }
 
-  queueCrashRecoveryEvaluation(ticker) {
-    this.queueAthenaOpportunityEvaluation(ticker);
-  }
 
   async protectionLoop() {
     while (this.running) {
@@ -2489,6 +1588,12 @@ export class SagittariusEngine {
   }
 
   async applySettingsPatch(patch) {
+    patch={...patch};
+    // An explicit global change applies to all cards. A card edit is local.
+    for(const [global,suffix] of [['auroraDamageControlPercent','DamagePercent'],['infinityBreakMinNetPerOriginalContractCents','ProfitCents']]){
+      if(Object.hasOwn(patch,global)&&Number(patch[global])!==this.settings[global])
+        for(const n of saints)patch[keyFor(n)+suffix]??=patch[global];
+    }
     const numeric = new Set(EDITABLE_NUMERIC_SETTINGS);
     const booleans = new Set(EDITABLE_BOOLEAN_SETTINGS);
     const allowed = new Set([...numeric, ...booleans, 'systemName']);
@@ -2550,7 +1655,7 @@ export class SagittariusEngine {
     if(next.auroraDamageControlPercent<1||next.auroraDamageControlPercent>95)throw new Error('auroraDamageControlPercent must be between 1 and 95 percent');
     if(next.lightningPlasmaMaxStrikes<1||!Number.isInteger(next.lightningPlasmaMaxStrikes))throw new Error('lightningPlasmaMaxStrikes must be a positive integer');
 
-    const topologyKeys=['pegasusEnabled','dragonEnabled','phoenixEnabled','momentumHunterEnabled','waveSurferEnabled','recoveryHunterEnabled','crashRecoveryHunterEnabled','scarletNeedleEnabled','geminiEnabled','justiceArrowEnabled','athenaExclamationEnabled','lightningPlasmaEnabled','galacticExplosionEnabled'];
+    const topologyKeys=['pegasusEnabled','dragonEnabled','phoenixEnabled',...toggles];
     const topologyChanged=topologyKeys.some((k)=>Object.hasOwn(patch||{},k)&&this.settings?.[k]!==next[k]);
     const changedKeys=Object.keys(patch||{});
     // Validate the canonical stored representation BEFORE writing, so a
@@ -2573,6 +1678,7 @@ export class SagittariusEngine {
       throw error;
     }
     this.settings = next;
+    for(const watch of this.saintDesk?.watches.values()||[])watch.next=0;
     if(Object.hasOwn(patch||{},'phoenixEnabled')&&next.phoenixEnabled!==true)this.phoenixCosmo?.clear?.();
     this.invalidateStateSnapshot();
     if(topologyChanged){
@@ -2627,6 +1733,7 @@ export class SagittariusEngine {
         // Performance reset archives economic SIM rows only. The following are
         // intelligence and MUST survive: tracker rows, MarketHub histories,
         // crash/learning state, Atomic Thunder observations and Athena memory.
+        this.saintDesk?.clear();
         this.anotherDimensionOpenByTicker?.clear?.();
         this.anotherDimensionRecent?.clear?.();
         this.anotherDimensionRuntime?.clear?.();
@@ -2738,7 +1845,7 @@ export class SagittariusEngine {
     const entered = new Set(open.map((e) => e.ticker));
     const recoveryRequired = new Set((additionalRequiredTickers || []).map(String).filter(Boolean));
     const requiredTickers = new Set([...entered, ...recoveryRequired]);
-    const bands = [];
+    const bands = saints.map(n=>card(this.settings,n)).filter(c=>c.recoveryHunterEnabled).map(c=>[c.recoveryMinEntryCents,c.recoveryMaxEntryCents]);
     if (this.settings.pegasusEnabled) bands.push([this.settings.pegasusMinPriceCents, this.settings.pegasusMaxPriceCents]);
     if (this.settings.dragonEnabled) bands.push([this.settings.dragonMinSignalPriceCents, this.settings.dragonMaxSignalPriceCents]);
     if (this.settings.waveSurferEnabled) bands.push([this.settings.waveMinEntryCents, this.settings.waveMaxEntryCents]);
@@ -2942,10 +2049,6 @@ export class SagittariusEngine {
       created.push(...await this.strategy.evaluateDragon(marketMap));
       created.push(...await this.strategy.evaluateFeeders(markets,trackerMap));
       await this.refreshFeederPriorityTickers();
-      if(this.entryExecutionGate().allowed){
-        const admitted=this.admittedInitialExposureMap(marketMap,{allowProbe:false});
-        created.push(...await this.evaluateNewGenerationOpportunities(admitted));
-      }
       return created;
     }finally{try{releaseSimulationWork?.();}catch{}}
   }
@@ -3485,30 +2588,17 @@ export class SagittariusEngine {
     const entryCandidateFunnel={...entryCandidateFunnelFull,recent:Array.isArray(entryCandidateFunnelFull.recent)?entryCandidateFunnelFull.recent.slice(0,10):[]};
     // R51: Cosmos strengthens Athena intelligence but is never a prerequisite
     // for a Bolt or for an Athena-authorized initial Attack.
-    const initialExposureEnabled = [
-      this.settings.momentumHunterEnabled === true ? 'Momentum Hunter' : null,
-      this.settings.waveSurferEnabled === true ? 'Wave Surfer' : null,
-      this.settings.crashRecoveryHunterEnabled === true ? 'Crash Recovery Hunter' : null,
-      this.settings.recoveryHunterEnabled === true ? 'Recovery Hunter' : null,
-      this.settings.justiceArrowEnabled === true ? 'Sagittarius Justice Arrow' : null,
-      this.settings.athenaExclamationEnabled === true ? 'Athena Exclamation' : null,
-    ].filter(Boolean);
+    const initialExposureEnabled=saints.filter(n=>this.settings[keyFor(n)+'Enabled']);
     const executionGate = this.entryExecutionGate();
     const referenceGate = this.referenceSignalGate();
     const entryPathWarnings = [];
-    const enabledGoldSaints=[
-      this.settings.waveSurferEnabled===true?'Wave Surfer':null,
-      this.settings.crashRecoveryHunterEnabled===true?'Crash Recovery Hunter':null,
-      this.settings.recoveryHunterEnabled===true?'Recovery Hunter':null,
-      this.settings.momentumHunterEnabled===true?'Momentum Hunter':null,
-      this.settings.lightningPlasmaEnabled===true?'Lightning Plasma':null,
-    ].filter(Boolean);
+    const enabledGoldSaints=initialExposureEnabled;
     if (this.settings.athenaExclamationEnabled===true && enabledGoldSaints.length<3) entryPathWarnings.push('Athena Exclamation is enabled but fewer than three Gold Saint Attacks are enabled');
     if (this.settings.lightningPlasmaEnabled === true) entryPathWarnings.push('Lightning Plasma is follow-on only and requires an Another Dimension aurora loss');
     if (!initialExposureEnabled.length) entryPathWarnings.push('No currently enabled configuration can create an initial real Hunter exposure');
     if (referenceGate.allowed && !executionGate.allowed) entryPathWarnings.push(`Real Hunter execution blocked by ${executionGate.reason}; reference feeders remain active`);
     const entryPathConfiguration = {
-      version:'EPC14-SN3-SJA2-CW3', authorityChain:'GAME_CLOCK->COSMO_SHADOW->COSMO_GREEN->ATOMIC_THUNDER_BOLT->ATHENA->ATTACK->INFINITY_BREAK/AURORA + CRYSTAL_WALL_INFINITY_WIN->SCARLET_NEEDLE->HARD_SAFETY->OWN_INFINITY_BREAK/AURORA + CI1_CRASH->SAGITTARIUS_JUSTICE_ARROW->TROUGH->REBOUND->HARD_SAFETY->ATHENA_X1/AURORA + ANOTHER_DIMENSION_AURORA->LIGHTNING_PLASMA->REBOUND->HARD_SAFETY->INFINITY_BREAK/AURORA + CI1_CRASH->CRYSTAL_WALL->TROUGH->REBOUND->HARD_SAFETY->INFINITY_BREAK/AURORA', noBoltNoAttack:true, noBoltNoAttackExceptions:['SCARLET_NEEDLE_POST_CRYSTAL_WALL_WIN_CONTINUATION','SAGITTARIUS_JUSTICE_ARROW_V2_CRASH_RECOVERY_AUTHORITY','CRYSTAL_WALL_V3_CRASH_RECOVERY_AUTHORITY','LIGHTNING_PLASMA_POST_SHADOW_LOSS'], cosmoGreenRequired:true, initialExposureEnabled, scarletNeedleContinuationEnabled:this.settings.scarletNeedleEnabled===true&&Number(this.settings.scarletNeedleMaxRepeats||0)>0, geminiEnabled:this.settings.geminiEnabled===true, anotherDimensionAttackEnabled:this.settings.geminiEnabled===true, justiceArrowIndependentEnabled:this.settings.justiceArrowEnabled===true, justiceArrowContinuationEnabled:false, crystalWallIndependentEnabled:this.settings.recoveryHunterEnabled===true, crystalWallContinuationEnabled:false, lightningPlasmaContinuationEnabled:this.settings.lightningPlasmaEnabled===true, recoveryFollowOnEnabled:false, warnings:entryPathWarnings,
+      version:'SAINTS-1',authorityChain:'CI1 → Saint → Infinity Break / Aurora',initialExposureEnabled,cosmoGreenRequired:false,marketCooldownMinutes:this.settings.saintMarketCooldownMinutes,warnings:entryPathWarnings,saintActivity:{...this.saintDesk?.stats,watches:this.saintDesk?.watches.size},
       entryModeIsolation:'EMI1', referenceSignalEvaluationActive:referenceGate.allowed,
       realHunterExecutionAuthorized:executionGate.allowed, executionGateReason:executionGate.reason,
     };
@@ -4122,7 +3212,7 @@ export class SagittariusEngine {
   }
 
   buildConceptStatsFromAggregate(aggregate={}) {
-    const names=['Athena Exclamation','Scarlet Needle','Sagittarius Justice Arrow','Wave Surfer','Crash Recovery Hunter','Recovery Hunter','Momentum Hunter','Lightning Plasma','Pegasus','Dragon','Phoenix'];
+    const names=[...saints,'Pegasus','Dragon','Phoenix'];
     const portfolio=new Map((aggregate.portfolio||[]).map((r)=>[String(r.concept_name||''),r]));
     const signals=new Map((aggregate.signals||[]).map((r)=>[String(r.concept_name||''),r]));
     const linked=new Map((aggregate.linked||[]).map((r)=>[String(r.source_feeder||''),r]));
@@ -4146,7 +3236,7 @@ export class SagittariusEngine {
   }
 
   buildConceptStats(entries) {
-    const names = ['Athena Exclamation','Scarlet Needle','Sagittarius Justice Arrow','Wave Surfer','Crash Recovery Hunter','Recovery Hunter','Momentum Hunter','Lightning Plasma','Pegasus','Dragon','Phoenix'];
+    const names=[...saints,'Pegasus','Dragon','Phoenix'];
     const out = [];
     for (const name of names) {
       if (ACTIVE_FEEDER_CONCEPTS.has(name)) {

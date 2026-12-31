@@ -1,3 +1,4 @@
+import {saints} from './saints.mjs';
 import pg from 'pg';
 import { decryptSecret, encryptSecret, sanitizeRuntimeSettings } from './config.mjs';
 import { PORTFOLIO_CONCEPTS, FEEDER_CONCEPTS } from './doctrine.mjs';
@@ -613,6 +614,22 @@ export class Database {
   async saveCredentials(keyId,privateKeyPem){for(const [key,value] of [['kalshi_api_key_id',encryptSecret(keyId)],['kalshi_private_key_pem',encryptSecret(privateKeyPem)]])await this.pool.query('insert into sag_secrets(key,value) values($1,$2) on conflict(key) do update set value=excluded.value,updated_at=now()',[key,value]);}
   async loadCredentials(){try{const r=await this.pool.query("select key,value from sag_secrets where key in ('kalshi_api_key_id','kalshi_private_key_pem')");const m=new Map(r.rows.map(x=>[x.key,x.value]));if(!m.get('kalshi_api_key_id')||!m.get('kalshi_private_key_pem'))return null;return{keyId:decryptSecret(m.get('kalshi_api_key_id')),privateKeyPem:decryptSecret(m.get('kalshi_private_key_pem'))};}catch{return null;}}
 
+  // The committed ledger is the cooldown journal. Closing an entry does
+  // not free the timer. Rejected orders never start one. No TTL cache or
+  // separate timer table can get out of sync with a crash or SIM reset.
+  async saintLedger(s,ticker,episode){
+    const result=await this.pool.query(`
+      select concept_name as name, max(opened_at_ms) as at,
+        bool_or(source_trade_id=$5) as used,
+        bool_or(status in ('open','pending_recovery','exit_pending')) as active,
+        case when bool_or(status='entry_pending') then 'entry_pending' end as status,
+        floor(extract(epoch from statement_timestamp())*1000)::bigint as now
+      from sag_entries where system_name=$1 and ticker=$2 and mode=$3
+        and not archived and concept_name=any($4::text[])
+        and status in ('open','closed','pending_recovery','entry_pending','exit_pending')
+      group by concept_name`,[s.systemName,ticker,s.mode,saints,episode]);
+    return result.rows;
+  }
   async insertEntry(e){
     const cols=[
       'id','system_name','owner_id','concept_name','source_feeder','source_trade_id','ticker','event_ticker','market_title','watchdog_model','mode','status',
@@ -631,13 +648,28 @@ export class Database {
       Boolean(e.researchTrackingComplete),e.entryConfig||{},e.feederState||{},e.stopGuardState||{},e.profitGuardState||{},e.apexProfitGuardState||{},e.postExitState||{},
     ];
     const marks=vals.map((_,i)=>`$${i+1}`).join(',');
+    if(saints.includes(e.conceptName)&&e.status==='open'){
+      const at=cols.indexOf('opened_at_ms');
+      const sql=marks.split(',');
+      sql[at]='coalesce(floor(extract(epoch from clock_timestamp())*1000)::bigint,$'+(at+1)+'::bigint)';
+      const result=await this.pool.query(`insert into sag_entries(${cols.join(',')}) values(${sql.join(',')}) returning opened_at_ms`,vals);
+      e.openedAtMs=Number(result.rows[0].opened_at_ms);
+      return e;
+    }
     await this.pool.query(`insert into sag_entries(${cols.join(',')}) values(${marks})`,vals);
     return e;
   }
   async updateEntry(id,patch){
     const col={status:'status',entryPriceCents:'entry_price_cents',exitPriceCents:'exit_price_cents',currentPriceCents:'current_price_cents',peakPriceCents:'peak_price_cents',stopPriceCents:'stop_price_cents',stopLossCents:'stop_loss_cents',count:'count',remainingCount:'remaining_count',pnlCents:'pnl_cents',entryFeeCents:'entry_fee_cents',profitHarvestPeakPnlCents:'profit_harvest_peak_pnl_cents',exitFeeCents:'exit_fee_cents',exitFilledCount:'exit_filled_count',exitNotionalCents:'exit_notional_cents',exitAttemptBookMs:'exit_attempt_book_ms',entryOrderId:'entry_order_id',entryClientOrderId:'entry_client_order_id',exitOrderId:'exit_order_id',exitClientOrderId:'exit_client_order_id',closeReason:'close_reason',updatedAtMs:'updated_at_ms',closedAtMs:'closed_at_ms',archived:'archived',volume24h:'volume_24h',gameStartTimeMs:'game_start_time_ms',lowestPriceAfterEntryCents:'lowest_price_after_entry_cents',maeCents:'mae_cents',maeAtMs:'mae_at_ms',recoveryToEntryAtMs:'recovery_to_entry_at_ms',recoveryToGreenAtMs:'recovery_to_green_at_ms',recoveryGreenPriceCents:'recovery_green_price_cents',researchTrackingComplete:'research_tracking_complete',entryConfig:'entry_config',feederState:'feeder_state',stopGuardState:'stop_guard_state',profitGuardState:'profit_guard_state',apexProfitGuardState:'apex_profit_guard_state',postExitState:'post_exit_state'};
     const jsonFields=new Set(['entryConfig','feederState','stopGuardState','profitGuardState','apexProfitGuardState','postExitState']);
-    const sets=[],vals=[];for(const[k,v]of Object.entries(patch))if(col[k]){const value=jsonFields.has(k)?(v||{}):entryStorageValue(k,v);vals.push(value);sets.push(`${col[k]}=$${vals.length}`);}if(!sets.length)return;vals.push(id);await this.pool.query(`update sag_entries set ${sets.join(',')} where id=$${vals.length}`,vals);
+    const sets=[],vals=[];for(const[k,v]of Object.entries(patch))if(col[k]){const value=jsonFields.has(k)?(v||{}):entryStorageValue(k,v);vals.push(value);sets.push(`${col[k]}=$${vals.length}`);}if(!sets.length)return;
+    // A LIVE intent is not a fill. Stamp confirmation in the same statement,
+    // including the restart/reconciliation path.
+    if(['open','exit_pending'].includes(patch.status)&&patch.entryPriceCents!=null){
+      vals.push(saints);
+      sets.push(`opened_at_ms=case when status='entry_pending' and concept_name=any($${vals.length}::text[]) then floor(extract(epoch from clock_timestamp())*1000)::bigint else opened_at_ms end`);
+    }
+    vals.push(id);await this.pool.query(`update sag_entries set ${sets.join(',')} where id=$${vals.length}`,vals);
   }
   async entries(systemName,{limit=5000,includeArchived=false}={}){const r=await this.pool.query(`select * from sag_entries where system_name=$1 ${includeArchived?'':'and archived=false'} order by opened_at_ms desc limit $2`,[systemName,limit]);return r.rows.map(rowEntry);}
   async feederSignalLinkedHunters(systemName,{limit=20000}={}){

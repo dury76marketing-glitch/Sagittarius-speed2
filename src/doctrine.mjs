@@ -1,11 +1,13 @@
+import {saints} from './saints.mjs';
 // Trading doctrine copied from the uploaded working system. Do not change
 // thresholds here unless the user explicitly changes the original doctrine.
 
 // R45 Mega Wave separates active runtime concepts from historical compatibility.
 // Retired concepts remain recognizable so old/open positions stay protected and
 // historical analytics stay truthful, but they have zero new-entry authority.
-export const ACTIVE_PORTFOLIO_CONCEPTS = new Set(['Athena Exclamation', 'Scarlet Needle', 'Sagittarius Justice Arrow', 'Momentum Hunter', 'Recovery Hunter', 'Wave Surfer', 'Crash Recovery Hunter', 'Lightning Plasma']);
-export const RETIRED_PORTFOLIO_CONCEPTS = new Set(['Dragon Recovery Hunter', 'Golden Dragon Hunter']);
+export const ACTIVE_PORTFOLIO_CONCEPTS = new Set(saints);
+const previousAttacks = new Set(['Athena Exclamation', 'Scarlet Needle', 'Sagittarius Justice Arrow', 'Momentum Hunter', 'Recovery Hunter', 'Wave Surfer', 'Crash Recovery Hunter', 'Lightning Plasma']);
+export const RETIRED_PORTFOLIO_CONCEPTS = new Set([...previousAttacks,'Dragon Recovery Hunter', 'Golden Dragon Hunter']);
 export const PORTFOLIO_CONCEPTS = new Set([...ACTIVE_PORTFOLIO_CONCEPTS, ...RETIRED_PORTFOLIO_CONCEPTS]);
 export const ACTIVE_FEEDER_CONCEPTS = new Set(['Pegasus', 'Dragon', 'Phoenix']);
 export const RETIRED_FEEDER_CONCEPTS = new Set(['Sagittarius', 'Golden Dragon']);
@@ -19,6 +21,7 @@ export const ALL_CONCEPTS = new Set([...PORTFOLIO_CONCEPTS, ...FEEDER_CONCEPTS, 
 export const WATCHDOG_MODEL = 'bolt-athena-infinity-aurora';
 
 export const EXECUTION_ATTACK_DISPLAY = Object.freeze({
+  ...Object.fromEntries(saints.map(id=>[id,{name:id.slice(6),legacy:id}])),
   'Athena Exclamation': Object.freeze({ name:'Athena Exclamation', legacy:'AE1 / Three Gold Saint Convergence' }),
   'Scarlet Needle': Object.freeze({ name:'Scarlet Needle', legacy:'Needle / Scorpio Continuation Strike' }),
   'Sagittarius Justice Arrow': Object.freeze({ name:'Sagittarius Justice Arrow', legacy:'Sagittarius Aiolos / Arrow of Justice' }),
