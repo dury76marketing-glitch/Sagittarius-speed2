@@ -700,6 +700,7 @@ export class SagittariusEngine {
 
   async init() {
     await this.db.init();
+    await this.db.installProfitLadder();
     const loadedSettings = await this.db.loadSettings(freshInstallSettings());
     const startupMode = normalizeStartupExecutionMode(loadedSettings, env.allowLiveTrading);
     this.settings = startupMode.settings;
@@ -1589,8 +1590,8 @@ export class SagittariusEngine {
 
   async applySettingsPatch(patch) {
     patch={...patch};
-    // An explicit global change applies to all cards. A card edit is local.
-    for(const [global,suffix] of [['auroraDamageControlPercent','DamagePercent'],['infinityBreakMinNetPerOriginalContractCents','ProfitCents']]){
+    // Only Aurora has a shared damage setting. Profit belongs to the individual card.
+    for(const [global,suffix] of [['auroraDamageControlPercent','DamagePercent']]){
       if(Object.hasOwn(patch,global)&&Number(patch[global])!==this.settings[global])
         for(const n of saints)patch[keyFor(n)+suffix]??=patch[global];
     }
@@ -2375,7 +2376,7 @@ export class SagittariusEngine {
     const closed=rows.filter(e=>e.status==='closed'&&e.closeReason==='infinity_break');
     const active=rows.filter(e=>openLike(e.status));
     const pnl=closed.reduce((sum,e)=>sum+Number(e.pnlCents||0),0);
-    return{version:INFINITY_BREAK.version,policyRevision:INFINITY_BREAK.policyRevision,role:INFINITY_BREAK.role,authority:INFINITY_BREAK.authority,positionsObserved:rows.length,activePositions:active.length,breaksExecuted:closed.length,realizedPnlCents:pnl,averageProfitCents:closed.length?pnl/closed.length:0,averageTimeToBreakMs:closed.length?closed.reduce((sum,e)=>sum+Math.max(0,Number(e.closedAtMs||0)-Number(e.openedAtMs||0)),0)/closed.length:0,minimumNetPerOriginalContractCents:Number(this.settings.infinityBreakMinNetPerOriginalContractCents??INFINITY_BREAK.defaultMinimumNetPerOriginalContractCents),requiredFreshConfirmations:Number(this.settings.infinityBreakRequiredConfirmations??INFINITY_BREAK.defaultRequiredFreshConfirmations),maximumBookAgeMs:Number(this.settings.infinityBreakMaximumBookAgeMs??INFINITY_BREAK.defaultMaximumBookAgeMs),confirmationWindowMs:Number(this.settings.infinityBreakConfirmationWindowMs??INFINITY_BREAK.defaultConfirmationWindowMs),fullPositionOnly:true,lossAuthority:INFINITY_BREAK.lossAuthority};
+    return{version:INFINITY_BREAK.version,policyRevision:INFINITY_BREAK.policyRevision,role:INFINITY_BREAK.role,authority:INFINITY_BREAK.authority,positionsObserved:rows.length,activePositions:active.length,breaksExecuted:closed.length,realizedPnlCents:pnl,averageProfitCents:closed.length?pnl/closed.length:0,averageTimeToBreakMs:closed.length?closed.reduce((sum,e)=>sum+Math.max(0,Number(e.closedAtMs||0)-Number(e.openedAtMs||0)),0)/closed.length:0,targetsBySaint:Object.fromEntries(saints.map(n=>[n,this.settings[keyFor(n)+'ProfitCents']])),requiredFreshConfirmations:Number(this.settings.infinityBreakRequiredConfirmations??INFINITY_BREAK.defaultRequiredFreshConfirmations),maximumBookAgeMs:Number(this.settings.infinityBreakMaximumBookAgeMs??INFINITY_BREAK.defaultMaximumBookAgeMs),confirmationWindowMs:Number(this.settings.infinityBreakConfirmationWindowMs??INFINITY_BREAK.defaultConfirmationWindowMs),fullPositionOnly:true,lossAuthority:INFINITY_BREAK.lossAuthority};
   }
 
   resourcePressureForRss(rssBytes=0){
@@ -2814,7 +2815,7 @@ export class SagittariusEngine {
         justiceArrowRuntime:{...(this.justiceArrowStats||{}),activeWatches:this.justiceArrowWatches?.size||0,queue:this.justiceArrowQueue?.snapshot?.()||null},
         infinityBreak:INFINITY_BREAK.version,
         infinityBreakAuthority:INFINITY_BREAK.authority,
-        infinityBreakMinimumNetPerOriginalContractCents:Number(this.settings.infinityBreakMinNetPerOriginalContractCents ?? INFINITY_BREAK.minimumNetPerOriginalContractCents),
+        profitTargetScope:"PER_SAINT",
         infinityBreakRequiredFreshConfirmations:Number(this.settings.infinityBreakRequiredConfirmations ?? INFINITY_BREAK.requiredFreshConfirmations),
         infinityBreakMaximumBookAgeMs:Number(this.settings.infinityBreakMaximumBookAgeMs ?? INFINITY_BREAK.maximumBookAgeMs),
         infinityBreakConfirmationWindowMs:Number(this.settings.infinityBreakConfirmationWindowMs ?? INFINITY_BREAK.confirmationWindowMs),

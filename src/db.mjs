@@ -1,4 +1,4 @@
-import {saints} from './saints.mjs';
+import {saints,ladderDefaults} from './saints.mjs';
 import pg from 'pg';
 import { decryptSecret, encryptSecret, sanitizeRuntimeSettings } from './config.mjs';
 import { PORTFOLIO_CONCEPTS, FEEDER_CONCEPTS } from './doctrine.mjs';
@@ -552,6 +552,21 @@ export class Database {
   }
 
   async close(){ await Promise.allSettled([this.pool.end(),this.lockPool.end()]); }
+  // The marker and runtime merge commit together. Subsequent boots preserve
+  // every operator override, including disabled Saints and fractional targets.
+  async installProfitLadder(){
+    const patch={...ladderDefaults(),mode:'SIMULATION',liveArmed:false,engineActive:true};
+    const result=await this.pool.query(`
+      with first_install as (
+        insert into sag_settings(key,value) values ('r11_profit_ladder','true'::jsonb)
+        on conflict(key) do nothing returning key
+      )
+      insert into sag_settings(key,value)
+      select 'runtime',$1::jsonb from first_install
+      on conflict(key) do update set value=sag_settings.value || excluded.value,updated_at=now()
+      returning value`,[patch]);
+    return result.rowCount===1;
+  }
   async loadSettings(defaults){const r=await this.pool.query("select value from sag_settings where key='runtime'");return sanitizeRuntimeSettings(r.rows[0]?.value||{},defaults);}
   async clearDashboardBaseline(){
     await this.pool.query("update sag_settings set value=jsonb_set(value,'{resetTimestampMs}','null'::jsonb),updated_at=now() where key='runtime'");

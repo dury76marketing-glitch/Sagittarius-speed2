@@ -4,11 +4,20 @@ export const keyFor=name=>name.replace('Saint ','saint');
 const fields={
   StakeCents:[100,1,Number.MAX_SAFE_INTEGER],MinEntryCents:[20,1,99],MaxEntryCents:[75,1,99],
   MinCrashCents:[35,0,99,true],MinReboundCents:[25,1,99],MinUpwardTicks:[1,1,20],
-  ProfitCents:[45,0.01,99,true],DamagePercent:[35,1,95,true]
+  ProfitCents:[45,1,99,true],DamagePercent:[35,1,95,true]
 };
 export const toggles=saints.map(n=>keyFor(n)+'Enabled');
 export const numbers=['saintMarketCooldownMinutes',...saints.flatMap(n=>Object.keys(fields).map(f=>keyFor(n)+f))];
 export const retired=['momentumHunter','waveSurfer','recoveryHunter','crashRecoveryHunter','scarletNeedle','justiceArrow','athenaExclamation','lightningPlasma','gemini'].map(k=>k+'Enabled');
+export function ladderDefaults(){
+  const patch={};
+  saints.forEach((name,i)=>{
+    const k=keyFor(name);
+    patch[k+'Enabled']=true;
+    patch[k+'ProfitCents']=Math.min(45,(i+1)*5);
+  });
+  return patch;
+}
 export function factory(){
   const s={saintMarketCooldownMinutes:3,hunterCooldownMinutes:14,maxSpreadCents:4,
     infinityBreakMinNetPerOriginalContractCents:45,auroraDamageControlPercent:35,galacticExplosionEnabled:true};
@@ -18,7 +27,7 @@ export function factory(){
     s[k+'Enabled']=true;
     for(const [f,[value]] of Object.entries(fields))s[k+f]=value;
   }
-  return s;
+  return {...s,...ladderDefaults()};
 }
 export function validateCards(s){
   const m=s.saintMarketCooldownMinutes;

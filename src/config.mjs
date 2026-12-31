@@ -13,7 +13,7 @@ const pem = (v='') => String(v).replace(/\\n/g, '\n').trim();
 
 export const RELEASE = 'SAGITTARIUS-R63-GEMINI-ANOTHER-DIMENSION-LIVE-PARITY-2026-08-31';
 // Preserve the historical trading/research identity. Infrastructure only.
-export const TECHNICAL_RELEASE = 'R63-TECHNICAL-MODERNIZATION-20261231-R10-SAINTS';
+export const TECHNICAL_RELEASE = 'R63-TECHNICAL-MODERNIZATION-20261231-R11-PROFIT-LADDER';
 
 export const env = Object.freeze({
   port: num('PORT', 3000),
@@ -128,7 +128,7 @@ export const CANONICAL_BOOLEAN_SETTINGS = Object.freeze([...toggles,
   'athenaSoulEnabled',
 ]);
 
-export const EDITABLE_NUMERIC_SETTINGS = Object.freeze(CANONICAL_NUMERIC_SETTINGS.filter((k) => !['resetTimestampMs','simFillProbability'].includes(k)));
+export const EDITABLE_NUMERIC_SETTINGS = Object.freeze(CANONICAL_NUMERIC_SETTINGS.filter((k) => !['resetTimestampMs','simFillProbability','infinityBreakMinNetPerOriginalContractCents'].includes(k)));
 export const EDITABLE_BOOLEAN_SETTINGS = Object.freeze(CANONICAL_BOOLEAN_SETTINGS.filter((k) => k !== 'engineActive' && !retired.includes(k) && k!=='galacticExplosionEnabled'));
 
 // R10 has one authoritative home for every setting. Legacy shared stake keys are

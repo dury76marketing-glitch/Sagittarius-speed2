@@ -1,3 +1,4 @@
+import {saints} from './saints.mjs';
 import { FEEDER_CONCEPTS, PORTFOLIO_CONCEPTS, ULTIMATE_STOP_GUARD, STOP_LOSS_WATCHDOG, stopLossWatchdogThresholdsForStakeCents, STOP_GUARD_RECOVERY_LEARNING, ULTIMATE_PROFIT_GUARD, APEX_PROFIT_GUARD, PROTECTED_RUNNER_INTELLIGENCE, PROFIT_LEARNING_INTELLIGENCE, ATHENA_EXIT_INTELLIGENCE, GOLDEN_EYE, ATOMIC_THUNDER, INFINITY_BREAK, AURORA_EXECUTION, POST_EXIT_RESEARCH, LEGACY_STOP_LOSS_CENTS, SCARLET_NEEDLE, calculateAuroraSnapshotFromFeeModel, kalshiGeneralTakerFeeEstimateCents } from './doctrine.mjs';
 import { advanceAthenaExitState, athenaExitTelemetry } from './athenaExit.mjs';
 import { assessAthenaBrain } from './athena.mjs';
@@ -1693,6 +1694,8 @@ export class ProfitGuard {
   effectiveInfinityMinimum(entry, settings, frozen) {
     const positive=(v)=>Number.isFinite(Number(v))&&Number(v)>0?Number(v):null;
     const captured=positive(frozen);
+    // Saint targets are immutable. Missing evidence disables profit-taking without blocking Aurora.
+    if(saints.includes(entry?.conceptName))return captured??100;
     if(entry?.conceptName==='Scarlet Needle')
       return captured??positive(settings?.scarletNeedleInfinityNetPerOriginalContractCents)??INFINITY_BREAK.defaultMinimumNetPerOriginalContractCents;
     const current=positive(settings?.infinityBreakMinNetPerOriginalContractCents);
